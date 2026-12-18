@@ -757,6 +757,7 @@ def browser_login(page, account):
             return False
         if not handle_turnstile(page):
             log("❌ Turnstile 未通过（兜底刷新后仍失败）")
+            globals()["_TURNSTILE_FAILED"] = True
             return False
 
     uniqid = find_input(page, "uniqid")
@@ -1490,7 +1491,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261218b"  # 修编码：站点页面已改 UTF-8，_renew_step 不再写死 EUC-JP，改按字节自动定编码（utf-8/euc-jp/shift_jis 严格解码探测）；调试行带解码编码
+SCRIPT_VERSION = "20261219a"  # 修编码：站点页面已改 UTF-8，_renew_step 不再写死 EUC-JP，改按字节自动定编码（utf-8/euc-jp/shift_jis 严格解码探测）；调试行带解码编码
 
 
 def main():
@@ -1524,6 +1525,11 @@ def main():
                         if not alive:
                             _PROXY_DEAD = True
                             should_retry_direct = True
+                        elif globals().get("_TURNSTILE_FAILED"):
+                            # Turnstile 评分与出口 IP 信誉强相关：代理出口被标记时探测照样 200，
+                            # 换直连出口再试一次（新 profile、新会话）
+                            should_retry_direct = True
+                            log(f"🔄 {account['name']} Turnstile 未通过，疑似代理出口信誉问题，直连重开一次...")
                         else:
                             should_retry_direct = False
                             log(f"ℹ️ {account['name']} 失败但代理探测正常（非代理问题），不重试")
