@@ -106,6 +106,17 @@ jobs:
             git push origin HEAD:main
           fi
 
+      - name: Upload debug screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-${{ github.run_id }}
+          path: |
+            debug/
+            turnstile_fail.png
+          if-no-files-found: ignore
+          retention-days: 3
+
       - name: Clean history runs
         if: always()
         env:
