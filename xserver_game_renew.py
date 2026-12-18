@@ -745,19 +745,8 @@ def browser_login(page, account):
     # xmgame 需要手动点 Turnstile（已处理，无需再 wait_for_challenge）。
     # 每轮最多 3 次；3 次不过多半是坏抽签会话，兜底刷新一次换会话再试一轮。
     if not handle_turnstile(page):
-        log("🔄 Turnstile 3 次未通过，兜底刷新一次...")
-        try:
-            safe_get(page, LOGIN_PAGE)
-            wait_page(page, 2)
-        except Exception as e:
-            log(f"⚠️ 兜底刷新失败: {e}")
-        if not wait_login_ready(page):
-            save_debug(page, account["name"], "login_page_not_ready")
-            log("❌ 登录页长时间未渲染出表单")
-            return False
-        if not handle_turnstile(page):
-            log("❌ Turnstile 未通过（兜底刷新后仍失败）")
-            return False
+        log("❌ Turnstile 未通过")
+        return False
 
     uniqid = find_input(page, "uniqid")
     memberid = find_input(page, "memberid")
@@ -1490,7 +1479,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261219b"  # 修编码：站点页面已改 UTF-8，_renew_step 不再写死 EUC-JP，改按字节自动定编码（utf-8/euc-jp/shift_jis 严格解码探测）；调试行带解码编码
+SCRIPT_VERSION = "20261219c"  # 修编码：站点页面已改 UTF-8，_renew_step 不再写死 EUC-JP，改按字节自动定编码（utf-8/euc-jp/shift_jis 严格解码探测）；调试行带解码编码
 
 
 def main():
