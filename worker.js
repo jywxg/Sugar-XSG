@@ -12,21 +12,20 @@ export default {
 
     // 🚀 路由 2: 处理唤醒请求 "/trigger"
     if (url.pathname === "/trigger") {
-      // ⚠️ 只允许 GET / POST，其余 (HEAD/OPTIONS/PUT 等) 一律 405，避免意外触发任务
-      if (request.method !== "GET" && request.method !== "POST") {
-        return new Response("方法不允许：仅支持 GET / POST", { status: 405 });
+      // ⚠️ 只允许 POST，其余 (GET/HEAD/OPTIONS/PUT 等) 一律 405：
+      // GET 带不了 body token，配了 AUTH_TOKEN 永远 401，没配则无校验直接触发，都是半残状态
+      if (request.method !== "POST") {
+        return new Response("方法不允许：仅支持 POST", { status: 405 });
       }
 
       // 🛡️ 仅支持 POST body 传 token；GET 的 query token 已下线（token 会进 Worker 日志/访问记录，有泄露风险）
       let providedToken = "";
       // 提取前端发来的 POST 请求体里的密码
-      if (request.method === "POST") {
-        try {
-          const body = await request.json();
-          if (body && body.token) providedToken = body.token;
-        } catch (e) {
-          // 忽略解析失败
-        }
+      try {
+        const body = await request.json();
+        if (body && body.token) providedToken = body.token;
+      } catch (e) {
+        // 忽略解析失败
       }
 
       // 🛡️ 安全校验
@@ -51,6 +50,8 @@ export default {
       }
 
       const ok = await runTask(env, "🖥️ Web 控制台手动触发");
+      // 去重时间戳只在成功后写：失败时不占位，用户可立刻重试，不吃 429
+      if (ok) markTriggerSuccess();
       if (ok) {
         return new Response("✅ 手动唤醒已执行成功！GitHub Actions 已收到通知。", {
           headers: { "Content-Type": "text/plain; charset=utf-8" }
@@ -170,10 +171,12 @@ function getUIHtml() {
 // ==========================================
 let lastTriggerAt = 0;
 function rejectDuplicateTrigger() {
-  const now = Date.now();
-  if (now - lastTriggerAt < 60000) return true; // 60 秒内已触发过 → 本次应拒绝
-  lastTriggerAt = now;
-  return false;
+  // 只判不写：时间戳在 runTask 成功后由 markTriggerSuccess 写入，
+  // 失败不占位（GitHub API 抖动后可立刻重试）。多 isolate 下仍是 best-effort。
+  return Date.now() - lastTriggerAt < 60000;
+}
+function markTriggerSuccess() {
+  lastTriggerAt = Date.now();
 }
 
 // ==========================================

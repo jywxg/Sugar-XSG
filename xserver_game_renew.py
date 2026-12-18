@@ -168,8 +168,8 @@ def _dump_extend_debug(page_html):
     """延长页被 can_renew 判 None 时输出调试信息，帮助定位页面结构变化。
 
     逐项列出 can_renew 的判定标记命中情况、页面可见文本摘录，
-    并把页面原文存到 extend_page_debug.html（Actions 环境随运行结束丢失，
-    主要靠日志摘录定位；本地运行时可直接看该文件）。
+    页面原文默认不落盘（含 login_token），DEBUG_DUMP_HTML=1 时才存
+    extend_page_debug.html；主要靠日志摘录定位。
     """
     try:
         html = page_html or ""
@@ -187,11 +187,13 @@ def _dump_extend_debug(page_html):
         text = re.sub(r"<[^>]+>", " ", text)
         text = re.sub(r"\s+", " ", text).strip()
         log(f"🧪 [调试] 延长页可见文本摘录: {text[:1200]}")
-        try:
-            Path("extend_page_debug.html").write_text(html, encoding="utf-8")
-            log("🧪 [调试] 延长页原文已存 extend_page_debug.html")
-        except Exception as e:
-            log(f"🧪 [调试] 延长页原文保存失败: {e}")
+        # 原文含 login_token/隐藏字段，默认不落盘；DEBUG_DUMP_HTML=1 才写
+        if os.environ.get("DEBUG_DUMP_HTML") == "1":
+            try:
+                Path("extend_page_debug.html").write_text(html, encoding="utf-8")
+                log("🧪 [调试] 延长页原文已存 extend_page_debug.html")
+            except Exception as e:
+                log(f"🧪 [调试] 延长页原文保存失败: {e}")
     except Exception as e:
         log(f"🧪 [调试] 延长页调试输出失败: {e}")
 
@@ -272,6 +274,23 @@ def wait_page(page, seconds=2):
     except Exception:
         pass
     time.sleep(seconds)
+
+def safe_get(page, url, timeout=None, retries=2):
+    """导航重试封装：慢站/CDP 超时或渲染器断开时在本账号内重试，
+    不直接抛到 main 判整账号失败。timeout 语义与原 page.get 调用一致
+    （None=不传、用页面默认超时；传值=原样透传）。"""
+    last_exc = None
+    for attempt in range(retries + 1):
+        try:
+            if timeout is None:
+                return page.get(url)
+            return page.get(url, timeout=timeout)
+        except Exception as e:
+            last_exc = e
+            if attempt < retries:
+                log(f"⚠️ 导航失败（第 {attempt + 1} 次），2 秒后重试: {e}")
+                time.sleep(2)
+    raise last_exc
 
 def save_debug(page, account_name, reason):
     out = Path(os.getenv("DEBUG_DIR", "debug"))
@@ -701,7 +720,7 @@ def wait_login_ready(page, budget=None):
 
 def browser_login(page, account):
     divider(f"🔐 登录 {account['name']} 服务器")
-    page.get(LOGIN_PAGE)
+    safe_get(page, LOGIN_PAGE)
     wait_page(page, 2)
 
     if not wait_login_ready(page):
@@ -841,7 +860,7 @@ def get_server_id(page):
         return sid
 
     # 3. 回退：浏览器加载面板 index
-    page.get(XMGAME_INDEX_URL, timeout=15)
+    safe_get(page, XMGAME_INDEX_URL, timeout=15)
     wait_page(page, 2)
 
     if not wait_for_challenge(page, "xgame-index"):
@@ -871,7 +890,7 @@ def open_game(page, account_name):
 
     # 面板会话必须由真实浏览器执行 jumpvps 一次性表单才能建立（HTTP 模拟拿不到
     # 页面 JS 种的会话状态，会导致后续期限读取失败）。已过盾后加载只需数秒。
-    page.get(jump_url, timeout=15)
+    safe_get(page, jump_url, timeout=15)
     wait_page(page, 2)
 
     if not wait_for_challenge(page, account_name):
@@ -906,6 +925,7 @@ def _read_info_http(page):
     _init_http_cookies(page)
     try:
         r = _http_request("GET", INFO_URL)
+        _fix_response_encoding(r)
         html = r.text or ""
         if _resp_blocked_by_cf(html):
             return None
@@ -930,7 +950,7 @@ def read_info(page):
     _HTTP_INIT = False
     _HTTP_COOKIES = {}
 
-    page.get(INFO_URL)
+    safe_get(page, INFO_URL)
     wait_page(page, 2)
 
     if not wait_for_challenge(page, "game-info"):
@@ -948,7 +968,7 @@ def read_info(page):
         busy_tries += 1
         log(f"🚧 期限页被官网拥挤页（busy）顶替，等待 60 秒后重载（第 {busy_tries} 次）…")
         time.sleep(60)
-        page.get(INFO_URL)
+        safe_get(page, INFO_URL)
         wait_page(page, 2)
         if not wait_for_challenge(page, "game-info"):
             return None
@@ -1283,6 +1303,11 @@ def submit_renewal(page, account_name):
     except Exception as e:
         log(f"❌ [续期] 请求异常: {e}")
         return False
+    finally:
+        try:
+            session.close()
+        except Exception:
+            pass
 
 def update_cf_cron(remaining_hours, remaining_minutes):
     cf_account_id = os.environ.get("CF_ACCOUNT_ID", "")
@@ -1464,7 +1489,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261125b"  # 修编码：站点页面已改 UTF-8，_renew_step 不再写死 EUC-JP，改按字节自动定编码（utf-8/euc-jp/shift_jis 严格解码探测）；调试行带解码编码
+SCRIPT_VERSION = "20261218a"  # 修编码：站点页面已改 UTF-8，_renew_step 不再写死 EUC-JP，改按字节自动定编码（utf-8/euc-jp/shift_jis 严格解码探测）；调试行带解码编码
 
 
 def main():

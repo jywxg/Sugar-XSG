@@ -174,6 +174,20 @@ get_query_param_lc() {
   get_query_param "$1" "$2" | tr '[:upper:]' '[:lower:]'
 }
 
+# 解析 insecure/allowInsecure/allow_insecure 查询参数（hysteria2/trojan/anytls 等）；
+# 显式带参数时覆盖 SB_INSECURE 默认值
+parse_insecure_param() {
+  local v
+  v=$(get_query_param_lc "$1" "insecure")
+  [ -z "$v" ] && v=$(get_query_param_lc "$1" "allowInsecure")
+  [ -z "$v" ] && v=$(get_query_param_lc "$1" "allow_insecure")
+  [ -z "$v" ] && return 0
+  case "$(url_decode "$v")" in
+    1|true|yes) outbound_insecure="true" ;;
+    0|false|no) outbound_insecure="false" ;;
+  esac
+}
+
 # 智能解析 Host 和 Port (修复裸 IPv6 冒号切割 Bug)
 parse_host_port() {
   local input="$1"
@@ -307,6 +321,12 @@ for single_node in "${NODE_ARRAY[@]}"; do
         fp=$(get_query_param_lc "$query" "fp"); [ -n "$fp" ] && outbound_fingerprint="$fp"
         pbk=$(get_query_param "$query" "pbk"); [ -n "$pbk" ] && outbound_reality_pbk="$pbk"
         sid=$(get_query_param "$query" "sid"); [ -n "$sid" ] && outbound_reality_sid="$sid"
+        # gRPC 服务名在 serviceName 参数里（不是 path），生成 transport 时用作 service_name
+        if [ "$outbound_transport_type" = "grpc" ]; then
+          sn=$(get_query_param "$query" "serviceName")
+          [ -n "$sn" ] && outbound_path="$(url_decode "$sn")"
+        fi
+        parse_insecure_param "$query"
       fi
       if [ -z "$outbound_host" ]; then outbound_host="$outbound_server"; fi
       if [ -z "$outbound_sni" ]; then outbound_sni="$outbound_server"; fi
@@ -325,6 +345,8 @@ for single_node in "${NODE_ARRAY[@]}"; do
       outbound_uuid=$(echo "$decoded" | jq -r '.id // ""' 2>/dev/null || echo "")
       outbound_transport_type=$(echo "$decoded" | jq -r '.net // "tcp"' 2>/dev/null | tr '[:upper:]' '[:lower:]' || echo "tcp")
       outbound_security=$(echo "$decoded" | jq -r '.tls // ""' 2>/dev/null | tr '[:upper:]' '[:lower:]' || echo "")
+      # 部分导出工具把 tls 写成布尔 true / 数字 1，统一归一为 "tls"
+      case "$outbound_security" in true|1) outbound_security="tls" ;; esac
       outbound_sni=$(echo "$decoded" | jq -r '.sni // ""' 2>/dev/null || echo "")
       host_raw=$(echo "$decoded" | jq -r '.host // ""' 2>/dev/null || echo "")
       
@@ -355,6 +377,11 @@ for single_node in "${NODE_ARRAY[@]}"; do
         host=$(get_query_param "$query" "host"); [ -n "$host" ] && outbound_host="$host"
         sni=$(get_query_param "$query" "sni"); [ -n "$sni" ] && outbound_sni="$sni"
         fp=$(get_query_param_lc "$query" "fp"); [ -n "$fp" ] && outbound_fingerprint="$fp"
+        if [ "$outbound_transport_type" = "grpc" ]; then
+          sn=$(get_query_param "$query" "serviceName")
+          [ -n "$sn" ] && outbound_path="$(url_decode "$sn")"
+        fi
+        parse_insecure_param "$query"
       fi
       if [ -z "$outbound_host" ]; then outbound_host="$outbound_server"; fi
       if [ -z "$outbound_sni" ]; then outbound_sni="$outbound_server"; fi
@@ -386,6 +413,7 @@ for single_node in "${NODE_ARRAY[@]}"; do
         fp=$(get_query_param_lc "$query" "fp"); [ -n "$fp" ] && outbound_fingerprint="$fp"
         upmbps=$(get_query_param "$query" "upmbps"); [[ "$upmbps" =~ ^[0-9]+$ ]] && outbound_up_mbps="$upmbps"
         downmbps=$(get_query_param "$query" "downmbps"); [[ "$downmbps" =~ ^[0-9]+$ ]] && outbound_down_mbps="$downmbps"
+        parse_insecure_param "$query"
         
         if [ -z "$outbound_auth" ]; then
           q_pass=$(get_query_param "$query" "password")
@@ -461,6 +489,7 @@ for single_node in "${NODE_ARRAY[@]}"; do
       if [ -n "$query" ]; then
         sni=$(get_query_param "$query" "sni"); [ -n "$sni" ] && outbound_sni="$sni"
         fp=$(get_query_param_lc "$query" "fp"); [ -n "$fp" ] && outbound_fingerprint="$fp"
+        parse_insecure_param "$query"
       fi
       if [ -z "$outbound_sni" ]; then outbound_sni="$outbound_server"; fi
       ;;
@@ -710,17 +739,22 @@ EOF
   fi
 
   echo "[INFO] 测试节点连接性..."
+  # 先打目标站：任意 HTTP 响应（含 403 挑战页）即算代理链路通；
+  # 中立站通不代表目标站通，反之亦然，不能拿 ipinfo 当生死判据误杀节点。
   # 用 socks5h：DNS 解析走代理，避免本地 DNS 污染导致误判节点失效；
   # 测试专用 _curl_test 不重试，挂起节点快速失败、立即换下一个
+  target_code=$(_curl_test -o /dev/null -w '%{http_code}' -x socks5h://127.0.0.1:1080 "https://secure.xserver.ne.jp/xapanel/login/xmgame" || true)
+  # ipinfo 只取展示用 IP/国家，失败不误杀
   ip_info=$(_curl_test -x socks5h://127.0.0.1:1080 https://ipinfo.io/json || true)
-  # ipinfo 偶发限流：备用端点
   if [ -z "$ip_info" ]; then
     ip_info=$(_curl_test -x socks5h://127.0.0.1:1080 "https://api.ipify.org?format=json" || true)
   fi
 
-  if [ -n "$ip_info" ] && echo "$ip_info" | jq -e '.ip' > /dev/null 2>&1; then
+  if [ -n "$target_code" ] && [ "$target_code" != "000" ]; then
     ip_addr=$(echo "$ip_info" | jq -r '.ip // "Unknown"' 2>/dev/null || echo "Unknown")
+    [ -z "$ip_addr" ] && ip_addr="Unknown"
     country=$(echo "$ip_info" | jq -r '.country // "Unknown"' 2>/dev/null || echo "Unknown")
+    [ -z "$country" ] && country="Unknown"
 
     echo "[INFO] ✅ 节点 [$node_idx] 连接成功！ | 📍 IP: $ip_addr | 🌍 国家: $country"
     
