@@ -282,9 +282,10 @@ def safe_get(page, url, timeout=None, retries=2):
     last_exc = None
     for attempt in range(retries + 1):
         try:
-            if timeout is None:
-                return page.get(url)
-            return page.get(url, timeout=timeout)
+            res = page.get(url) if timeout is None else page.get(url, timeout=timeout)
+            if res is False:
+                raise RuntimeError(f"page.get returned False: {url}")
+            return res
         except Exception as e:
             last_exc = e
             if attempt < retries:
@@ -683,7 +684,7 @@ def wait_login_ready(page, budget=None):
             elif time.time() - busy_since >= 45:
                 busy_since = None
                 try:
-                    page.get(LOGIN_PAGE)
+                    safe_get(page, LOGIN_PAGE)
                     wait_page(page, 2)
                 except Exception:
                     pass
@@ -732,7 +733,7 @@ def browser_login(page, account):
     # 二次加载以回访者身份进入、更容易过 Turnstile（2026-11-04 定）
     log("🔄 登录页预刷新一次（二次加载更容易过 CF）...")
     try:
-        page.get(LOGIN_PAGE)
+        safe_get(page, LOGIN_PAGE)
         wait_page(page, 2)
     except Exception as e:
         log(f"⚠️ 预刷新失败: {e}")
@@ -746,7 +747,7 @@ def browser_login(page, account):
     if not handle_turnstile(page):
         log("🔄 Turnstile 3 次未通过，兜底刷新一次...")
         try:
-            page.get(LOGIN_PAGE)
+            safe_get(page, LOGIN_PAGE)
             wait_page(page, 2)
         except Exception as e:
             log(f"⚠️ 兜底刷新失败: {e}")
@@ -1489,7 +1490,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261218a"  # 修编码：站点页面已改 UTF-8，_renew_step 不再写死 EUC-JP，改按字节自动定编码（utf-8/euc-jp/shift_jis 严格解码探测）；调试行带解码编码
+SCRIPT_VERSION = "20261218b"  # 修编码：站点页面已改 UTF-8，_renew_step 不再写死 EUC-JP，改按字节自动定编码（utf-8/euc-jp/shift_jis 严格解码探测）；调试行带解码编码
 
 
 def main():

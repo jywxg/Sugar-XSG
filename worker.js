@@ -42,14 +42,20 @@ export default {
 
       // 执行核心任务，按真实结果返回提示
       // ⏱️ 60 秒去重：同一分钟内重复触发直接 429 忽略，避免 cron 与手动撞车双发
-      if (rejectDuplicateTrigger()) {
-        return new Response("⏳ 60 秒内已触发过，本次重复请求已忽略。", {
+      if (triggerInFlight || rejectDuplicateTrigger()) {
+        return new Response("⏳ 已有触发正在执行或 60 秒内已触发过，本次重复请求已忽略。", {
           status: 429,
           headers: { "Content-Type": "text/plain; charset=utf-8" }
         });
       }
 
-      const ok = await runTask(env, "🖥️ Web 控制台手动触发");
+      triggerInFlight = true;
+      let ok = false;
+      try {
+        ok = await runTask(env, "🖥️ Web 控制台手动触发");
+      } finally {
+        triggerInFlight = false;
+      }
       // 去重时间戳只在成功后写：失败时不占位，用户可立刻重试，不吃 429
       if (ok) markTriggerSuccess();
       if (ok) {
@@ -170,6 +176,7 @@ function getUIHtml() {
 // 避免重复 dispatch 消耗 GitHub Actions 配额。scheduled 定时触发不经过此逻辑，不受影响。
 // ==========================================
 let lastTriggerAt = 0;
+let triggerInFlight = false;
 function rejectDuplicateTrigger() {
   // 只判不写：时间戳在 runTask 成功后由 markTriggerSuccess 写入，
   // 失败不占位（GitHub API 抖动后可立刻重试）。多 isolate 下仍是 best-effort。
