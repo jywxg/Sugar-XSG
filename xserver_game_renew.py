@@ -445,10 +445,12 @@ def _get_turnstile_token(page):
 def _click_turnstile(page, rect):
     """点击 Turnstile checkbox：取 iframe/容器中心点，而非固定偏移。"""
     x, y, w, h = rect
-    cx = x + min(max(20, w * 0.10), 42)  # Turnstile 复选框在 widget 左侧，不再点中心
+    cx = x + min(max(24, w * 0.14), 56)  # Turnstile 复选框中心
     cy = y + max(20, h / 2)
     log(f"🎯 点击 Turnstile ({int(cx)},{int(cy)})...")
     page.actions.move_to((cx, cy)).click()
+    time.sleep(0.8)
+    page.actions.move_to((cx, cy)).click()  # 第一次点击常被 iframe 吞掉，补一次
     time.sleep(1)
 
 
@@ -736,7 +738,7 @@ def browser_login(page, account):
 
     # 打开页面后先刷新一次：首访已把 CF cookie/会话种进 Chrome profile，
     # 二次加载以回访者身份进入、更容易过 Turnstile（2026-11-04 定）
-    log("🔄 登录页预刷新一次（二次加载更容易过 CF）...")
+    log("🔄 刷新登录页...")
     try:
         safe_get(page, LOGIN_PAGE)
         wait_page(page, 2)
@@ -1484,7 +1486,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261219d"  # 2026-12-19: 启用 SwiftShader 软件 WebGL 修复 Turnstile 600010；点击复选框左侧
+SCRIPT_VERSION = "20261219e"  # 2026-12-19: SwiftShader WebGL 修复 Turnstile；双击复选框提升首次通过率
 
 
 def main():
