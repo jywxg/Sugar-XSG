@@ -454,6 +454,41 @@ def _click_turnstile(page, rect):
     time.sleep(1)
 
 
+_WEBGL_PROBE_DONE = False
+
+def _log_browser_probe(page):
+    """每次运行记一次浏览器探针：webgl=none 是 Turnstile 600010 的已知原因。"""
+    global _WEBGL_PROBE_DONE
+    if _WEBGL_PROBE_DONE:
+        return
+    _WEBGL_PROBE_DONE = True
+    try:
+        raw = page.run_js(r"""
+        return (function(){
+          var out = {webgl: 'none', webdriver: !!navigator.webdriver, ua: navigator.userAgent || '', tz: ''};
+          try { out.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch(e) {}
+          try {
+            var c = document.createElement('canvas');
+            var g = c.getContext('webgl') || c.getContext('experimental-webgl');
+            if (g) {
+              var d = g.getExtension('WEBGL_debug_renderer_info');
+              out.webgl = d ? g.getParameter(d.UNMASKED_RENDERER_WEBGL) : (g.getParameter(g.RENDERER) || 'ok');
+            }
+          } catch(e) { out.webgl = 'error:' + e; }
+          return JSON.stringify(out);
+        })();
+        """)
+        info = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        webgl = str(info.get('webgl', 'unknown'))
+        ua = str(info.get('ua', ''))
+        m = re.search(r'Chrome/([0-9.]+)', ua)
+        chrome_ver = m.group(1) if m else '?'
+        log(f"🧪 浏览器探针: Chrome {chrome_ver} | webgl={webgl} | webdriver={info.get('webdriver')} | tz={info.get('tz', '')}")
+        if not webgl or webgl.lower() in ('none', 'unknown') or webgl.lower().startswith('error'):
+            log("⚠️ WebGL 不可用：Turnstile 可能报 600010，请检查 --enable-unsafe-swiftshader / --use-angle=swiftshader")
+    except Exception as e:
+        log(f"⚠️ 浏览器探针失败: {e}")
+
 def handle_turnstile(page):
     """Turnstile 坐标点击（xmgame 需要）。
 
@@ -462,6 +497,7 @@ def handle_turnstile(page):
     挑战消失（不再固定等待 3 秒）。
     """
     log("🤖 检查 Turnstile...")
+    _log_browser_probe(page)
     if _get_turnstile_token(page):
         log("✅ Turnstile 已通过（有 token）")
         return True
@@ -1492,7 +1528,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261219f"  # 2026-12-19: WebGL + 聚焦/等待/双击 + 10s 快速补点，提升 Turnstile 首次通过率
+SCRIPT_VERSION = "20261219g"  # 2026-12-19: 日志保留浏览器探针（Chrome 版本 / webgl / webdriver / 时区），便于定位 Turnstile 复发
 
 
 def main():
