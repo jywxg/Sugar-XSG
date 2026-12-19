@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 
 import datetime
+import json
 from html.parser import HTMLParser
 import os
 import re
@@ -1528,7 +1529,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261219g"  # 2026-12-19: 日志保留浏览器探针（Chrome 版本 / webgl / webdriver / 时区），便于定位 Turnstile 复发
+SCRIPT_VERSION = "20261219h"  # 2026-12-19: 修复浏览器探针 json 导入
 
 
 def main():
