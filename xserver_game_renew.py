@@ -251,7 +251,12 @@ def build_options(profile=None, use_proxy=True):
     co.set_argument("--window-size=1920,1080")
     co.set_argument("--disable-dev-shm-usage")
     co.set_argument("--no-sandbox")
-    co.set_argument("--disable-gpu")
+    # 2026-12-19: Chrome 159 + Xvfb 下禁用 GPU 会导致 WebGL 为 none，Turnstile 直接报 600010；
+    # 用 SwiftShader 提供软件 WebGL（同时不再传 --disable-gpu），Turnstile 即可通过。
+    co.set_argument("--enable-unsafe-swiftshader")
+    co.set_argument("--use-angle=swiftshader")
+    co.set_argument("--ignore-gpu-blocklist")
+    co.set_argument("--enable-webgl")
     co.set_argument("--lang=ja-JP,ja,en-US,en")
     # 反自动化：禁用 webdriver 标记、自动化信息栏、默认浏览器检查（首访更接近真实用户）
     co.set_argument("--disable-blink-features=AutomationControlled")
@@ -440,7 +445,7 @@ def _get_turnstile_token(page):
 def _click_turnstile(page, rect):
     """点击 Turnstile checkbox：取 iframe/容器中心点，而非固定偏移。"""
     x, y, w, h = rect
-    cx = x + max(20, w / 2)
+    cx = x + min(max(20, w * 0.10), 42)  # Turnstile 复选框在 widget 左侧，不再点中心
     cy = y + max(20, h / 2)
     log(f"🎯 点击 Turnstile ({int(cx)},{int(cy)})...")
     page.actions.move_to((cx, cy)).click()
@@ -1479,7 +1484,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261219c"  # 修编码：站点页面已改 UTF-8，_renew_step 不再写死 EUC-JP，改按字节自动定编码（utf-8/euc-jp/shift_jis 严格解码探测）；调试行带解码编码
+SCRIPT_VERSION = "20261219d"  # 2026-12-19: 启用 SwiftShader 软件 WebGL 修复 Turnstile 600010；点击复选框左侧
 
 
 def main():
