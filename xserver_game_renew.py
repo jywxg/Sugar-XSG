@@ -518,7 +518,7 @@ def handle_turnstile(page):
                 break
             time.sleep(0.5)
         if widget_ready:
-            time.sleep(1)  # 就绪后再稳 1 秒
+            time.sleep(2)  # 就绪后再稳 2 秒
         else:
             log("⚠️ Turnstile widget 10 秒未就绪，仍尝试点击")
         rect_fresh = _find_turnstile_rect(page)
@@ -532,7 +532,8 @@ def handle_turnstile(page):
         # （2026-10-11 教训：曾尝试首轮短轮询 10 秒"快速失败"，但若第一次点击启动
         # 的是个慢挑战，10 秒掐断重点击可能打断它，导致连挂；已回滚为统一 30 秒。
         # 不对称风险：短轮询最多省 20 秒，打断的代价是 5 连挂。）
-        poll_seconds = int(os.getenv("TURNSTILE_TOKEN_POLL_SECONDS", "30"))
+        # 前两次若 10 秒没出 token，快速补点一次；最后一次沿用较长轮询
+        poll_seconds = int(os.getenv("TURNSTILE_TOKEN_POLL_SECONDS", "30")) if attempt >= 2 else 10
         token = ""
         for _ in range(poll_seconds):
             token = _get_turnstile_token(page)
@@ -751,6 +752,11 @@ def browser_login(page, account):
 
     # xmgame 需要手动点 Turnstile（已处理，无需再 wait_for_challenge）。
     # 每轮最多 3 次；3 次不过多半是坏抽签会话，兜底刷新一次换会话再试一轮。
+    try:
+        page.actions.move_to((6, 6)).click()  # 先点空白处让页面获得焦点
+        time.sleep(0.4)
+    except Exception:
+        pass
     if not handle_turnstile(page):
         log("❌ Turnstile 未通过")
         return False
@@ -1486,7 +1492,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261219e"  # 2026-12-19: SwiftShader WebGL 修复 Turnstile；双击复选框提升首次通过率
+SCRIPT_VERSION = "20261219f"  # 2026-12-19: WebGL + 聚焦/等待/双击 + 10s 快速补点，提升 Turnstile 首次通过率
 
 
 def main():
