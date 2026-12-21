@@ -232,6 +232,51 @@ def _proxy_alive():
         log(f"⚠️ 代理健康检查失败: {e}")
         return False
 
+STEALTH_JS = r"""
+(function(){
+  try { Object.defineProperty(navigator, 'webdriver', {get: function(){ return undefined; }}); } catch(e) {}
+  try {
+    var getParam = WebGLRenderingContext.prototype.getParameter;
+    WebGLRenderingContext.prototype.getParameter = function(p) {
+      if (p === 37445) return 'Google Inc. (Intel)';
+      if (p === 37446) return 'ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)';
+      return getParam.call(this, p);
+    };
+    if (window.WebGL2RenderingContext) {
+      var getParam2 = WebGL2RenderingContext.prototype.getParameter;
+      WebGL2RenderingContext.prototype.getParameter = function(p) {
+        if (p === 37445) return 'Google Inc. (Intel)';
+        if (p === 37446) return 'ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)';
+        return getParam2.call(this, p);
+      };
+    }
+  } catch(e) {}
+  try { Object.defineProperty(navigator, 'languages', {get: function(){ return ['ja-JP','ja','en-US','en']; }}); } catch(e) {}
+  try { Object.defineProperty(navigator, 'hardwareConcurrency', {get: function(){ return 8; }}); } catch(e) {}
+  try { Object.defineProperty(navigator, 'deviceMemory', {get: function(){ return 8; }}); } catch(e) {}
+  try {
+    if (!window.chrome) window.chrome = {};
+    if (!window.chrome.runtime) window.chrome.runtime = {};
+  } catch(e) {}
+})();
+"""
+
+def apply_stealth(page):
+    try:
+        page.run_cdp('Page.addScriptToEvaluateOnNewDocument', source=STEALTH_JS)
+        log('🛡️ 已注入浏览器反检测脚本')
+    except Exception as e:
+        try:
+            page.add_init_script(STEALTH_JS)
+            log('🛡️ 已注入浏览器反检测脚本(add_init_script)')
+        except Exception as e2:
+            log(f'⚠️ 反检测脚本注入失败: {e2}')
+    try:
+        page.run_cdp('Emulation.setTimezoneOverride', timezoneId='Asia/Tokyo')
+        log('🕒 浏览器时区: Asia/Tokyo')
+    except Exception:
+        pass
+
 def build_options(profile=None, use_proxy=True):
     co = ChromiumOptions()
     browser_path = os.getenv("BROWSER_PATH", "/usr/bin/google-chrome")
@@ -449,10 +494,9 @@ def _click_turnstile(page, rect):
     cx = x + min(max(24, w * 0.14), 56)  # Turnstile 复选框中心
     cy = y + max(20, h / 2)
     log(f"🎯 点击 Turnstile ({int(cx)},{int(cy)})...")
+    # 只点一次：连续双击会被 Turnstile 当成异常交互，触发“セキュリティチェックに失敗しました”
     page.actions.move_to((cx, cy)).click()
     time.sleep(0.8)
-    page.actions.move_to((cx, cy)).click()  # 第一次点击常被 iframe 吞掉，补一次
-    time.sleep(1)
 
 
 _WEBGL_PROBE_DONE = False
@@ -490,7 +534,7 @@ def _log_browser_probe(page):
     except Exception as e:
         log(f"⚠️ 浏览器探针失败: {e}")
 
-def handle_turnstile(page):
+def handle_turnstile(page, allow_refresh=True):
     """Turnstile 坐标点击（xmgame 需要）。
 
     流程：已有 token → 直接通过；否则定位可点击区域 → 轮询等待 widget
@@ -606,6 +650,17 @@ def handle_turnstile(page):
         log("📸 已保存 turnstile_fail.png")
     except Exception as e:
         log(f"⚠️ 截图失败: {e}")
+    if allow_refresh:
+        log("🔄 刷新登录页，换会话后再试一轮 Turnstile...")
+        try:
+            safe_get(page, LOGIN_PAGE)
+            wait_page(page, 2)
+            if _get_turnstile_token(page):
+                log("✅ 刷新后 Turnstile 已通过")
+                return True
+            return handle_turnstile(page, allow_refresh=False)
+        except Exception as e:
+            log(f"⚠️ 刷新后重试失败: {e}")
     return False
 
 def wait_for_challenge(page, account_name):
@@ -1529,7 +1584,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261219h"  # 2026-12-19: 修复浏览器探针 json 导入
+SCRIPT_VERSION = "20261222a"  # 2026-12-19: 修复浏览器探针 json 导入
 
 
 def main():
@@ -1552,6 +1607,7 @@ def main():
             try:
                 len_before = len(NEXT_RUN_MINUTES)
                 page = ChromiumPage(build_options(profile=str(profile), use_proxy=use_proxy_first))
+                apply_stealth(page)
                 result = run_account(page, account)
                 # 浏览器层代理失效回退：仅当"失败 + 配置了代理 + 确认代理已死"才无代理重开一次；
                 # 代理探测正常（非代理问题，如密码错/页面改版）不重试，避免盲重试烧时间。
@@ -1575,6 +1631,7 @@ def main():
                         # 直连重试用独立 profile，避免复用失败轮残留的半截 cookie/渲染状态
                         direct_profile = Path(temp_root) / f"account-{index + 1}-direct"
                         page = ChromiumPage(build_options(profile=str(direct_profile), use_proxy=False))
+                        apply_stealth(page)
                         result = run_account(page, account)
                         if result[0]:
                             # 重试成功后清除第一轮失败 append 的 -1，避免污染下次 cron 调度
