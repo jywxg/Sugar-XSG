@@ -491,9 +491,11 @@ def _get_turnstile_token(page):
 def _click_turnstile(page, rect):
     """点击 Turnstile checkbox：取 iframe/容器中心点，而非固定偏移。"""
     x, y, w, h = rect
-    cx = x + min(max(24, w * 0.14), 56)  # Turnstile 复选框中心
-    cy = y + max(20, h / 2)
-    log(f"🎯 点击 Turnstile ({int(cx)},{int(cy)})...")
+    # Turnstile 复选框在 iframe 左侧约 28px、垂直居中；不要按 iframe 宽度比例算，
+    # 宽 iframe 会把点击点推到复选框外面（2026-12-22 实测点击 (826,480) 未命中）。
+    cx = x + min(max(20, h * 0.42), 34)
+    cy = y + h / 2
+    log(f"🎯 点击 Turnstile ({int(cx)},{int(cy)}) rect=({int(x)},{int(y)},{int(w)},{int(h)})...")
     # 只点一次：连续双击会被 Turnstile 当成异常交互，触发“セキュリティチェックに失敗しました”
     page.actions.move_to((cx, cy)).click()
     time.sleep(0.8)
@@ -1584,7 +1586,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261222a"  # 2026-12-19: 修复浏览器探针 json 导入
+SCRIPT_VERSION = "20261222b"  # 2026-12-19: 修复浏览器探针 json 导入
 
 
 def main():
