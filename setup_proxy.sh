@@ -247,10 +247,6 @@ while IFS= read -r line || [ -n "$line" ]; do
 done <<< "$NODE_LINK"
 
 total_nodes=${#NODE_ARRAY[@]}
-# 2026-12-22: 节点顺序随机化，避免每次都被 Turnstile 标记的节点/IP 卡住
-if [ "${NODE_SHUFFLE:-1}" = "1" ] && command -v shuf >/dev/null 2>&1; then
-  mapfile -t NODE_ARRAY < <(printf '%s\n' "${NODE_ARRAY[@]}" | shuf)
-fi
 echo "[INFO] 共检测到 ${total_nodes} 个代理节点配置行，准备轮询测试..."
 
 node_idx=0
