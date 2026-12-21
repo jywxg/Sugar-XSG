@@ -26,6 +26,7 @@ jobs:
       TZ: Asia/Shanghai
       BROWSER_PATH: /usr/bin/google-chrome
       TURNSTILE_WAIT_SECONDS: "45"
+      FORCE_DIRECT: "1"
 
       XSERVER_GAME_ACCOUNT: ${{ secrets.XSERVER_GAME_ACCOUNT }}
       TG_BOT: ${{ secrets.TG_BOT }}
