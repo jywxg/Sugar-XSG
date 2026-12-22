@@ -1,0 +1,67 @@
+name: Camoufox-Probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            xvfb \
+            openbox \
+            libgtk-3-0 \
+            libdbus-glib-1-2 \
+            libx11-xcb1 \
+            libxt6 \
+            libxcomposite1 \
+            libxdamage1 \
+            libxrandr2 \
+            libgbm1 \
+            libnss3 \
+            libxss1 \
+            fonts-noto-cjk \
+            libasound2t64 || sudo apt-get install -y \
+            xvfb openbox libgtk-3-0 libdbus-glib-1-2 libx11-xcb1 libxt6 \
+            libxcomposite1 libxdamage1 libxrandr2 libgbm1 libnss3 libxss1 \
+            fonts-noto-cjk libasound2
+
+      - name: Install Camoufox
+        run: |
+          python -m pip install --upgrade pip
+          pip install "camoufox[geoip]"
+          camoufox fetch
+
+      - name: Run Camoufox Turnstile probe
+        env:
+          TZ: Asia/Tokyo
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1080x24" bash -c '
+            openbox &
+            sleep 1
+            python camoufox_probe.py
+          '
+
+      - name: Upload probe screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: camoufox-probe
+          path: debug/
+          if-no-files-found: ignore
+          retention-days: 3
