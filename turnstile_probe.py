@@ -6,6 +6,8 @@ from DrissionPage import ChromiumOptions, ChromiumPage
 URL = "https://secure.xserver.ne.jp/xapanel/login/xmgame"
 
 def log(msg):
+    # Windows runner console may use cp1252; escape non-ASCII to avoid UnicodeEncodeError
+    msg = str(msg).encode("ascii", "backslashreplace").decode("ascii")
     print(f"[probe] {msg}", flush=True)
 
 def find_browser():
