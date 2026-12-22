@@ -14,7 +14,10 @@ def main():
     try:
         from camoufox.sync_api import Camoufox
         log("starting Camoufox...")
-        with Camoufox(headless=False, humanize=True) as browser:
+        proxy_server = os.getenv("PROXY_HTTP_SERVER") or os.getenv("BROWSER_PROXY") or ""
+        proxy = {"server": proxy_server} if proxy_server else None
+        log(f"proxy={proxy_server or 'direct'}")
+        with Camoufox(headless=False, humanize=True, proxy=proxy) as browser:
             page = browser.new_page()
             page.goto(URL, wait_until="domcontentloaded", timeout=90000)
             page.wait_for_timeout(5000)
