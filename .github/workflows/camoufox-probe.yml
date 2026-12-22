@@ -10,6 +10,8 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      NODE_LINK: ${{ secrets.NODE_LINK }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -25,6 +27,8 @@ jobs:
           sudo apt-get install -y \
             xvfb \
             openbox \
+            jq \
+            curl \
             libgtk-3-0 \
             libdbus-glib-1-2 \
             libx11-xcb1 \
@@ -37,9 +41,18 @@ jobs:
             libxss1 \
             fonts-noto-cjk \
             libasound2t64 || sudo apt-get install -y \
-            xvfb openbox libgtk-3-0 libdbus-glib-1-2 libx11-xcb1 libxt6 \
+            xvfb openbox jq curl libgtk-3-0 libdbus-glib-1-2 libx11-xcb1 libxt6 \
             libxcomposite1 libxdamage1 libxrandr2 libgbm1 libnss3 libxss1 \
             fonts-noto-cjk libasound2
+
+      - name: Start proxy
+        if: env.NODE_LINK != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          chmod +x setup_proxy.sh
+          ./setup_proxy.sh
 
       - name: Install Camoufox
         run: |
