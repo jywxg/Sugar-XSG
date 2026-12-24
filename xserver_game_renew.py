@@ -1046,9 +1046,21 @@ def open_game(page, account_name):
     # 面板会话必须由真实浏览器执行 jumpvps 一次性表单才能建立（HTTP 模拟拿不到
     # 页面 JS 种的会话状态，会导致后续期限读取失败）。已过盾后加载只需数秒。
     _t_jump = time.time()
-    safe_get(page, jump_url, timeout=45)
+    # 2026-12-24: 只对 jumpvps 用 eager 加载模式 (DOMContentLoaded 就返回, 不等全部资源 load);
+    # 登录页仍用 normal (Turnstile 组件要等 load 后才渲染)。
+    try:
+        page.set.load_mode.eager()
+    except Exception:
+        pass
+    try:
+        safe_get(page, jump_url, timeout=45)
+    finally:
+        try:
+            page.set.load_mode.normal()
+        except Exception:
+            pass
     wait_page(page, 1)
-    log(f"⏱ jumpvps 页面 page.get: {time.time()-_t_jump:.1f}s")
+    log(f"⏱ jumpvps 页面 page.get(eager): {time.time()-_t_jump:.1f}s")
 
     if not wait_for_challenge(page, account_name):
         return False
@@ -1655,7 +1667,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261224e"  # 2026-12-24: login timeout 60s (30s caused 3x timeout fail), jump/index 45s; wait_page no 3s waste; stage timing logs
+SCRIPT_VERSION = "20261224f"  # 2026-12-24: jumpvps nav uses eager load_mode only (login page stays normal for Turnstile); timing logs
 
 
 def main():
