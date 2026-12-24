@@ -265,6 +265,8 @@ def build_options(profile=None, use_proxy=True):
     co.set_argument("--no-first-run")
     co.set_argument("--no-default-browser-check")
     co.set_argument("--disable-sync")
+    # 2026-12-24 (ref eooce): 禁止 WebRTC 走非代理 UDP，避免真实出口 IP 和代理 IP 不一致被 CF 风控
+    co.set_argument("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
     ua = os.getenv("BROWSER_UA", "")
     if ua:
         co.set_argument(f"--user-agent={ua}")
@@ -438,7 +440,54 @@ def _find_turnstile_rect(page):
             return [float(v) for v in rect]
     except Exception:
         pass
-    return None
+    # 2026-12-24: JS 找不到时用 CDP DOM.getDocument(pierce=True) 穿透 closed shadow root 再找
+    return _find_turnstile_rect_cdp(page)
+
+
+def _find_turnstile_rect_cdp(page):
+    """CDP 穿透 shadow root 查找 challenges.cloudflare.com iframe，返回视口坐标 [x,y,w,h]。"""
+    try:
+        doc = page.run_cdp('DOM.getDocument', depth=-1, pierce=True)
+    except Exception:
+        return None
+    boxes = []
+
+    def walk(n):
+        try:
+            if n.get('nodeName') == 'IFRAME':
+                attrs = n.get('attributes') or []
+                src = ''
+                for i in range(0, len(attrs) - 1, 2):
+                    if attrs[i] == 'src':
+                        src = attrs[i + 1]
+                if 'challenges.cloudflare.com' in src:
+                    try:
+                        m = page.run_cdp('DOM.getBoxModel', nodeId=n.get('nodeId'))['model']['border']
+                        w = m[2] - m[0]
+                        h = m[5] - m[1]
+                        if w > 50 and h > 20:
+                            boxes.append([m[0], m[1], w, h])
+                    except Exception:
+                        pass
+            for c in (n.get('children') or []):
+                walk(c)
+            for c in (n.get('shadowRoots') or []):
+                walk(c)
+        except Exception:
+            pass
+
+    walk((doc or {}).get('root', {}))
+    if not boxes:
+        return None
+    boxes.sort(key=lambda b: b[2] * b[3])
+    b = boxes[0]
+    try:
+        sc = page.run_js("return [window.scrollX || 0, window.scrollY || 0];")
+        b[0] -= sc[0]
+        b[1] -= sc[1]
+    except Exception:
+        pass
+    return [float(v) for v in b]
 
 
 def _get_turnstile_token(page):
@@ -453,14 +502,61 @@ def _get_turnstile_token(page):
         return ""
 
 
-def _click_turnstile(page, rect):
-    """点击 Turnstile checkbox：取 iframe/容器中心点，而非固定偏移。"""
+def _click_turnstile_via_cdp(page, cx, cy):
+    """CDP Input.dispatchMouseEvent 原生可信鼠标点击。"""
+    try:
+        page.run_cdp('Input.dispatchMouseEvent', type='mouseMoved', x=cx, y=cy)
+        time.sleep(0.12)
+        page.run_cdp('Input.dispatchMouseEvent', type='mousePressed', x=cx, y=cy,
+                     button='left', buttons=1, clickCount=1)
+        time.sleep(0.06)
+        page.run_cdp('Input.dispatchMouseEvent', type='mouseReleased', x=cx, y=cy,
+                     button='left', buttons=0, clickCount=1)
+        return True
+    except Exception as e:
+        log(f"⚠️ CDP 点击失败: {e}")
+        return False
+
+
+def _click_turnstile_via_xdotool(page, cx, cy):
+    """OS 级真实鼠标点击 (xdotool)，视口坐标换算成屏幕坐标（含窗口边框高度）。"""
+    import subprocess
+    import shutil
+    if not shutil.which("xdotool"):
+        return False
+    try:
+        wi = page.run_js("return [window.screenX || 0, window.screenY || 0, window.outerHeight || 0, window.innerHeight || 0];")
+        sx, sy, oh, ih = [int(v or 0) for v in wi]
+        bar = max(0, oh - ih)
+        ax = int(cx) + sx
+        ay = int(cy) + sy + bar
+        subprocess.run(["xdotool", "mousemove", "--sync", str(ax), str(ay)], timeout=3, stderr=subprocess.DEVNULL)
+        time.sleep(0.15)
+        r = subprocess.run(["xdotool", "click", "1"], timeout=3, stderr=subprocess.DEVNULL)
+        log(f"🖱️ xdotool OS级点击 Turnstile ({ax},{ay}) rc={r.returncode}")
+        return r.returncode == 0
+    except Exception as e:
+        log(f"⚠️ xdotool 点击失败: {e}")
+        return False
+
+
+def _click_turnstile(page, rect, tier=0):
+    """点击 Turnstile checkbox：取 iframe/容器中心点，而非固定偏移。
+    多策略轮换 (2026-12-24 参考 eooce 新版): 0=DrissionPage actions, 1=CDP 原生鼠标事件, 2=xdotool OS 级点击。"""
     x, y, w, h = rect
     cx = x + min(max(24, w * 0.14), 56)  # Turnstile 复选框中心
     cy = y + max(20, h / 2)
-    log(f"🎯 点击 Turnstile ({int(cx)},{int(cy)})...")
+    tier = int(tier) % 3
+    names = {0: "actions", 1: "CDP Input", 2: "xdotool OS"}
+    log(f"🎯 点击 Turnstile ({int(cx)},{int(cy)}) 方式={names[tier]}...")
     # 只点一次：连续双击会被 Turnstile 当成异常交互，触发“セキュリティチェックに失敗しました”
-    page.actions.move_to((cx, cy)).click()
+    ok = False
+    if tier == 1:
+        ok = _click_turnstile_via_cdp(page, cx, cy)
+    elif tier == 2:
+        ok = _click_turnstile_via_xdotool(page, cx, cy)
+    if not ok:
+        page.actions.move_to((cx, cy)).click()
     time.sleep(0.8)
 
 
@@ -571,7 +667,7 @@ def handle_turnstile(page):
         if rect_fresh:
             rect = rect_fresh
 
-        _click_turnstile(page, rect)
+        _click_turnstile(page, rect, tier=attempt)
 
         # 轮询：默认最多 30 秒（TURNSTILE_TOKEN_POLL_SECONDS 可调），每 1 秒查一次 token；
         # token 出现即成功；challenges iframe 消失（挑战结束）时多等 2 秒确认 token。
@@ -644,7 +740,7 @@ def wait_for_challenge(page, account_name):
         token_ok = bool(_get_turnstile_token(page))
         need_click = rect and (clicks == 0 or (not token_ok and time.time() - last_click_at >= 10))
         if need_click and clicks < 3:
-            _click_turnstile(page, rect)
+            _click_turnstile(page, rect, tier=clicks)
             clicks += 1
             last_click_at = time.time()
             continue
@@ -1546,7 +1642,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261224b"  # 2026-12-24: page.get retry=0 (use our safe_get retry), jump timeout 30s, shorter polling sleeps
+SCRIPT_VERSION = "20261224c"  # 2026-12-24: +CDP shadow pierce / 3-tier click(actions,CDP Input,xdotool OS) / disable non-proxied UDP WebRTC
 
 
 def main():
