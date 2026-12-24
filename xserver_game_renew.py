@@ -869,7 +869,8 @@ def wait_login_ready(page, budget=None):
 def browser_login(page, account):
     divider(f"🔐 登录 {account['name']} 服务器")
     _t_start = time.time()
-    safe_get(page, LOGIN_PAGE)
+    # 2026-12-24: 登录页慢的时候 30s 默认超时会 3 连挂 (run 51587050282); 放宽到 60s
+    safe_get(page, LOGIN_PAGE, timeout=60)
     wait_page(page, 1)
 
     if not wait_login_ready(page):
@@ -883,7 +884,7 @@ def browser_login(page, account):
     log("🔄 刷新登录页...")
     _t_refresh = time.time()
     try:
-        safe_get(page, LOGIN_PAGE)
+        safe_get(page, LOGIN_PAGE, timeout=60)
         wait_page(page, 1)
     except Exception as e:
         log(f"⚠️ 预刷新失败: {e}")
@@ -1012,7 +1013,7 @@ def get_server_id(page):
     log(f"⚠️ HTTP 面板 index 未取到 jumpvps id ({time.time()-_t_sid:.1f}s)，回退浏览器加载")
 
     # 3. 回退：浏览器加载面板 index
-    safe_get(page, XMGAME_INDEX_URL, timeout=25)
+    safe_get(page, XMGAME_INDEX_URL, timeout=45)
     wait_page(page, 1)
 
     if not wait_for_challenge(page, "xgame-index"):
@@ -1045,7 +1046,7 @@ def open_game(page, account_name):
     # 面板会话必须由真实浏览器执行 jumpvps 一次性表单才能建立（HTTP 模拟拿不到
     # 页面 JS 种的会话状态，会导致后续期限读取失败）。已过盾后加载只需数秒。
     _t_jump = time.time()
-    safe_get(page, jump_url, timeout=30)
+    safe_get(page, jump_url, timeout=45)
     wait_page(page, 1)
     log(f"⏱ jumpvps 页面 page.get: {time.time()-_t_jump:.1f}s")
 
@@ -1654,7 +1655,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261224d"  # 2026-12-24: wait_page no 3s load_start waste; timing logs for login/open_game steps
+SCRIPT_VERSION = "20261224e"  # 2026-12-24: login timeout 60s (30s caused 3x timeout fail), jump/index 45s; wait_page no 3s waste; stage timing logs
 
 
 def main():
