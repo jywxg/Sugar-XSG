@@ -1046,44 +1046,49 @@ def open_game(page, account_name):
     # 面板会话必须由真实浏览器执行 jumpvps 一次性表单才能建立（HTTP 模拟拿不到
     # 页面 JS 种的会话状态，会导致后续期限读取失败）。已过盾后加载只需数秒。
     _t_jump = time.time()
-    # 2026-12-24: 只对 jumpvps 用 eager 加载模式 (DOMContentLoaded 就返回, 不等全部资源 load);
-    # 登录页仍用 normal (Turnstile 组件要等 load 后才渲染)。
-    try:
-        page.set.load_mode.eager()
-    except Exception:
-        pass
-    try:
-        safe_get(page, jump_url, timeout=45)
-    finally:
-        try:
-            page.set.load_mode.normal()
-        except Exception:
-            pass
+    # 2026-12-24: 试过对 jumpvps 用 eager 加载模式 → page.get 1.7s 就返回, 但表单还没渲染出来(要等 load),
+    # 点不到提交、面板会话没建立 → read_info 解析失败。已回退 normal, 只能等页面 load 完(表单自动提交+跳面板都在 load 期间发生)。
+    safe_get(page, jump_url, timeout=45)
     wait_page(page, 1)
-    log(f"⏱ jumpvps 页面 page.get(eager): {time.time()-_t_jump:.1f}s")
+    log(f"⏱ jumpvps 页面 page.get: {time.time()-_t_jump:.1f}s")
 
     if not wait_for_challenge(page, account_name):
         return False
 
-    # jumpvps 页面通常会提交一次性登录表单。
-    # 优先点击表单的 submit；如果页面自动跳转则直接继续。
-    clicked = False
+    # 2026-12-24: jumpvps 常在 load 期间就自动提交并跳到面板了, 此时页面已无表单,
+    # 再 page.ele('css:form input[type="submit"]', timeout=5) 会白等 5 秒。
     try:
-        submit = page.ele('css:form input[type="submit"]', timeout=5)
-        if submit:
-            submit.click()
-            clicked = True
+        already_left = "jumpvps" not in (page.url or "").lower()
     except Exception:
-        pass
+        already_left = False
+
+    clicked = False
+    if already_left:
+        log("ℹ️ jumpvps 已自动提交跳转到面板(当前不在 jumpvps 页), 跳过点表单")
+    else:
+        # jumpvps 页面通常会提交一次性登录表单。
+        # 优先点击表单的 submit；如果页面自动跳转则直接继续。
+        try:
+            submit = page.ele('css:form input[type="submit"]', timeout=5)
+            if submit:
+                submit.click()
+                clicked = True
+        except Exception:
+            pass
 
     if clicked:
         wait_page(page, 1)
-        # 2026-12-24: eager load_mode returns early; wait until jumpvps page has navigated away (up to 20s)
+        # 点击后等 URL 离开 jumpvps (最多 15 秒)
         try:
-            for _ in range(10):  # max 5s (20s was too long; panel URL often stays xmgame after submit)
+            for _ in range(30):
                 if "jumpvps" not in (page.url or "").lower():
                     break
                 time.sleep(0.5)
+        except Exception:
+            pass
+        try:
+            if "jumpvps" in (page.url or "").lower():
+                log("⚠️ 点击提交后仍在 jumpvps 页上, 可能提交未成功")
         except Exception:
             pass
 
@@ -1667,7 +1672,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261224f"  # 2026-12-24: jumpvps nav uses eager load_mode only (login page stays normal for Turnstile); timing logs
+SCRIPT_VERSION = "20261224g"  # 2026-12-24: jumpvps back to normal load (eager form not ready); skip 5s submit look-up when already on panel
 
 
 def main():
