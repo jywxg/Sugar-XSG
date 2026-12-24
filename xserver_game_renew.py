@@ -297,7 +297,8 @@ def safe_get(page, url, timeout=None, retries=2):
     last_exc = None
     for attempt in range(retries + 1):
         try:
-            res = page.get(url) if timeout is None else page.get(url, timeout=timeout)
+            # 2026-12-24: DrissionPage get() default retry=3 -> 4 attempts x timeout! pass retry=0 (safe_get has its own retry loop)
+            res = page.get(url, retry=0) if timeout is None else page.get(url, retry=0, timeout=timeout)
             if res is False:
                 raise RuntimeError(f"page.get returned False: {url}")
             return res
@@ -908,7 +909,7 @@ def get_server_id(page):
         return sid
 
     # 3. 回退：浏览器加载面板 index
-    safe_get(page, XMGAME_INDEX_URL, timeout=15)
+    safe_get(page, XMGAME_INDEX_URL, timeout=25)
     wait_page(page, 1)
 
     if not wait_for_challenge(page, "xgame-index"):
@@ -938,7 +939,7 @@ def open_game(page, account_name):
 
     # 面板会话必须由真实浏览器执行 jumpvps 一次性表单才能建立（HTTP 模拟拿不到
     # 页面 JS 种的会话状态，会导致后续期限读取失败）。已过盾后加载只需数秒。
-    safe_get(page, jump_url, timeout=15)
+    safe_get(page, jump_url, timeout=30)
     wait_page(page, 1)
 
     if not wait_for_challenge(page, account_name):
@@ -1545,7 +1546,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261224a"  # 2026-12-24: speed-up (eager load_mode + shorter polling sleeps)
+SCRIPT_VERSION = "20261224b"  # 2026-12-24: page.get retry=0 (use our safe_get retry), jump timeout 30s, shorter polling sleeps
 
 
 def main():
