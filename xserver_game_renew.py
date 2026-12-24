@@ -960,7 +960,7 @@ def open_game(page, account_name):
         wait_page(page, 1)
         # 2026-12-24: eager load_mode returns early; wait until jumpvps page has navigated away (up to 20s)
         try:
-            for _ in range(40):
+            for _ in range(10):  # max 5s (20s was too long; panel URL often stays xmgame after submit)
                 if "jumpvps" not in (page.url or "").lower():
                     break
                 time.sleep(0.5)
