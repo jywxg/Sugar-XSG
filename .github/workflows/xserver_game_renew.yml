@@ -2,6 +2,11 @@ name: XServer-Game-Renew
 
 on:
   workflow_dispatch:
+    inputs:
+      node_link:
+        description: '临时覆盖 NODE_LINK 测试节点（留空用 secret）'
+        required: false
+        default: ''
   repository_dispatch:
     types: [renew-trigger]
   schedule:
@@ -29,7 +34,7 @@ jobs:
 
       XSERVER_GAME_ACCOUNT: ${{ secrets.XSERVER_GAME_ACCOUNT }}
       TG_BOT: ${{ secrets.TG_BOT }}
-      NODE_LINK: ${{ secrets.NODE_LINK }}
+      NODE_LINK: ${{ inputs.node_link || secrets.NODE_LINK }}
 
       CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
       CF_SCRIPT_NAME: ${{ secrets.CF_SCRIPT_NAME }}
