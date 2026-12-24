@@ -284,13 +284,10 @@ def build_options(profile=None, use_proxy=True):
     return co
 
 def wait_page(page, seconds=2):
-    try:
-        # load_start 只等"加载已开始"、最多 3 秒：不传 timeout 时按页面 base 超时
-        # 空等（本版默认 10s/次），wait_page 本意只是导航后喘一口气。
-        page.wait.load_start(timeout=3)
-    except Exception:
-        pass
-    time.sleep(seconds)
+    # 2026-12-24: 旧实现 page.wait.load_start(timeout=3) 在页面已经加载完时 (_is_loading=False)
+    # 会白等满 3 秒才返回; 调用方之后本来就有轮询/等待, 这里只做短暂喘息, 不再等 load_start。
+    if seconds and seconds > 0:
+        time.sleep(seconds)
 
 def safe_get(page, url, timeout=None, retries=2):
     """导航重试封装：慢站/CDP 超时或渲染器断开时在本账号内重试，
@@ -871,6 +868,7 @@ def wait_login_ready(page, budget=None):
 
 def browser_login(page, account):
     divider(f"🔐 登录 {account['name']} 服务器")
+    _t_start = time.time()
     safe_get(page, LOGIN_PAGE)
     wait_page(page, 1)
 
@@ -878,10 +876,12 @@ def browser_login(page, account):
         save_debug(page, account["name"], "login_page_not_ready")
         log("❌ 登录页长时间未渲染出表单")
         return False
+    log(f"⏱ 首次加载登录页+等表单: {time.time()-_t_start:.1f}s")
 
     # 打开页面后先刷新一次：首访已把 CF cookie/会话种进 Chrome profile，
     # 二次加载以回访者身份进入、更容易过 Turnstile（2026-11-04 定）
     log("🔄 刷新登录页...")
+    _t_refresh = time.time()
     try:
         safe_get(page, LOGIN_PAGE)
         wait_page(page, 1)
@@ -891,6 +891,7 @@ def browser_login(page, account):
         save_debug(page, account["name"], "login_page_not_ready")
         log("❌ 登录页长时间未渲染出表单")
         return False
+    log(f"⏱ 刷新登录页+等表单: {time.time()-_t_refresh:.1f}s")
 
     # xmgame 需要手动点 Turnstile（已处理，无需再 wait_for_challenge）。
     # 每轮最多 3 次；3 次不过多半是坏抽签会话，兜底刷新一次换会话再试一轮。
@@ -930,6 +931,7 @@ def browser_login(page, account):
         log("❌ 未找到登录按钮")
         return False
 
+    _t_submit = time.time()
     submit.click()
     wait_page(page, 1)
 
@@ -967,6 +969,7 @@ def browser_login(page, account):
             settle_heartbeat = waited
             log(f"⏳ 登录提交后等待页面落定，已等 {int(waited)} 秒…")
         time.sleep(1)
+    log(f"⏱ 提交登录→页面落定: {time.time()-_t_submit:.1f}s")
     if still_on_login or has_password_field:
         save_debug(page, account["name"], "login_may_have_failed")
         log(f"❌ 登录后仍停留在登录页面（URL: {last_url}）")
@@ -997,12 +1000,16 @@ def get_server_id(page):
     # 1. 当前页面直接找（浏览器登录后页面通常已含 jumpvps 链接，零等待）
     m = re.search(r"/xapanel/xmgame/jumpvps/\?id=(\d+)", page.html or "")
     if m:
+        log(f"🔎 jumpvps id={m.group(1)} (当前页 HTML 直接命中)")
         return m.group(1)
 
     # 2. HTTP 快速模式：浏览器已登录+已过盾，直接请求面板 index
+    _t_sid = time.time()
     sid = _get_server_id_http(page)
     if sid:
+        log(f"🔎 jumpvps id={sid} (HTTP 面板 index, {time.time()-_t_sid:.1f}s)")
         return sid
+    log(f"⚠️ HTTP 面板 index 未取到 jumpvps id ({time.time()-_t_sid:.1f}s)，回退浏览器加载")
 
     # 3. 回退：浏览器加载面板 index
     safe_get(page, XMGAME_INDEX_URL, timeout=25)
@@ -1025,18 +1032,22 @@ def get_server_id(page):
     return m.group(1) if m else None
 
 def open_game(page, account_name):
+    _t_open = time.time()
     server_id = get_server_id(page)
     if not server_id:
         save_debug(page, account_name, "jumpvps_not_found")
         log("❌ 未找到 jumpvps")
         return False
+    log(f"⏱ 取 server id: {time.time()-_t_open:.1f}s")
 
     jump_url = f"{BASE_URL}/xapanel/xmgame/jumpvps/?id={server_id}"
 
     # 面板会话必须由真实浏览器执行 jumpvps 一次性表单才能建立（HTTP 模拟拿不到
     # 页面 JS 种的会话状态，会导致后续期限读取失败）。已过盾后加载只需数秒。
+    _t_jump = time.time()
     safe_get(page, jump_url, timeout=30)
     wait_page(page, 1)
+    log(f"⏱ jumpvps 页面 page.get: {time.time()-_t_jump:.1f}s")
 
     if not wait_for_challenge(page, account_name):
         return False
@@ -1063,6 +1074,7 @@ def open_game(page, account_name):
         except Exception:
             pass
 
+    log(f"⏱ jumpvps 提交→面板 URL: {time.time()-_t_jump:.1f}s (open_game 总 {time.time()-_t_open:.1f}s)")
     if "xmgame" not in page.url.lower() and "secure.xserver.ne.jp" not in page.url.lower():
         save_debug(page, account_name, "unexpected_game_redirect")
         log(f"⚠️ 游戏面板跳转地址异常: {page.url}")
@@ -1642,7 +1654,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261224c"  # 2026-12-24: +CDP shadow pierce / 3-tier click(actions,CDP Input,xdotool OS) / disable non-proxied UDP WebRTC
+SCRIPT_VERSION = "20261224d"  # 2026-12-24: wait_page no 3s load_start waste; timing logs for login/open_game steps
 
 
 def main():
