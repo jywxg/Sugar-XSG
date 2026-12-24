@@ -270,6 +270,15 @@ def build_options(profile=None, use_proxy=True):
         co.set_argument(f"--user-agent={ua}")
         log(f"🌐 Chrome UA: {ua[:80]}...")
 
+    # 2026-12-24 speed-up: use eager load mode -> page.get() returns at DOMContentLoaded,
+    # not waiting for all slow images/fonts; downstream code polls DOM anyway.
+    try:
+        _lm = os.getenv("CHROME_LOAD_MODE", "eager")
+        co.set_load_mode(_lm)
+        log(f"Chrome load_mode: {_lm}")
+    except Exception as e:
+        log(f"set_load_mode failed (ignored): {e}")
+
     return co
 
 def wait_page(page, seconds=2):
@@ -627,7 +636,7 @@ def wait_for_challenge(page, account_name):
     clicks = 0            # 已点击次数（最多 3 次）
     last_click_at = 0.0   # 上次点击时间戳
     while time.time() < end:
-        time.sleep(2)
+        time.sleep(1)
         # 出现 Turnstile checkbox 且（尚未点击 / 点击后 10s token 仍未出现）→ 自动点击
         # 处理"点歪了 / token 被 CF 重置"的情况
         rect = _find_turnstile_rect(page)
@@ -729,10 +738,10 @@ def wait_login_ready(page, budget=None):
                 busy_since = None
                 try:
                     safe_get(page, LOGIN_PAGE)
-                    wait_page(page, 2)
+                    wait_page(page, 1)
                 except Exception:
                     pass
-            time.sleep(5)
+            time.sleep(1)
             continue
         busy_since = None
         try:
@@ -756,7 +765,7 @@ def wait_login_ready(page, budget=None):
         if waited - last_heartbeat >= 30:
             last_heartbeat = waited
             log(f"⏳ 登录页仍在加载，已等 {waited} 秒…")
-        time.sleep(5)
+        time.sleep(1)
     try:
         return bool(page.ele('css:input[name="memberid"]', timeout=2))
     except Exception:
@@ -766,7 +775,7 @@ def wait_login_ready(page, budget=None):
 def browser_login(page, account):
     divider(f"🔐 登录 {account['name']} 服务器")
     safe_get(page, LOGIN_PAGE)
-    wait_page(page, 2)
+    wait_page(page, 1)
 
     if not wait_login_ready(page):
         save_debug(page, account["name"], "login_page_not_ready")
@@ -778,7 +787,7 @@ def browser_login(page, account):
     log("🔄 刷新登录页...")
     try:
         safe_get(page, LOGIN_PAGE)
-        wait_page(page, 2)
+        wait_page(page, 1)
     except Exception as e:
         log(f"⚠️ 预刷新失败: {e}")
     if not wait_login_ready(page):
@@ -825,7 +834,7 @@ def browser_login(page, account):
         return False
 
     submit.click()
-    wait_page(page, 3)
+    wait_page(page, 1)
 
     if not wait_for_challenge(page, account["name"]):
         return False
@@ -849,7 +858,7 @@ def browser_login(page, account):
         except Exception:
             still_on_login = True
         try:
-            has_password_field = bool(page.ele('css:input[name="user_password"]', timeout=2))
+            has_password_field = bool(page.ele('css:input[name="user_password"]', timeout=1))
         except Exception:
             has_password_field = True
         if not still_on_login and not has_password_field:
@@ -860,7 +869,7 @@ def browser_login(page, account):
         if waited - settle_heartbeat >= 30:
             settle_heartbeat = waited
             log(f"⏳ 登录提交后等待页面落定，已等 {int(waited)} 秒…")
-        time.sleep(5)
+        time.sleep(1)
     if still_on_login or has_password_field:
         save_debug(page, account["name"], "login_may_have_failed")
         log(f"❌ 登录后仍停留在登录页面（URL: {last_url}）")
@@ -900,7 +909,7 @@ def get_server_id(page):
 
     # 3. 回退：浏览器加载面板 index
     safe_get(page, XMGAME_INDEX_URL, timeout=15)
-    wait_page(page, 2)
+    wait_page(page, 1)
 
     if not wait_for_challenge(page, "xgame-index"):
         return None
@@ -930,7 +939,7 @@ def open_game(page, account_name):
     # 面板会话必须由真实浏览器执行 jumpvps 一次性表单才能建立（HTTP 模拟拿不到
     # 页面 JS 种的会话状态，会导致后续期限读取失败）。已过盾后加载只需数秒。
     safe_get(page, jump_url, timeout=15)
-    wait_page(page, 2)
+    wait_page(page, 1)
 
     if not wait_for_challenge(page, account_name):
         return False
@@ -947,7 +956,15 @@ def open_game(page, account_name):
         pass
 
     if clicked:
-        wait_page(page, 3)
+        wait_page(page, 1)
+        # 2026-12-24: eager load_mode returns early; wait until jumpvps page has navigated away (up to 20s)
+        try:
+            for _ in range(40):
+                if "jumpvps" not in (page.url or "").lower():
+                    break
+                time.sleep(0.5)
+        except Exception:
+            pass
 
     if "xmgame" not in page.url.lower() and "secure.xserver.ne.jp" not in page.url.lower():
         save_debug(page, account_name, "unexpected_game_redirect")
@@ -990,7 +1007,7 @@ def read_info(page):
     _HTTP_COOKIES = {}
 
     safe_get(page, INFO_URL)
-    wait_page(page, 2)
+    wait_page(page, 1)
 
     if not wait_for_challenge(page, "game-info"):
         return None
@@ -1008,7 +1025,7 @@ def read_info(page):
         log(f"🚧 期限页被官网拥挤页（busy）顶替，等待 60 秒后重载（第 {busy_tries} 次）…")
         time.sleep(60)
         safe_get(page, INFO_URL)
-        wait_page(page, 2)
+        wait_page(page, 1)
         if not wait_for_challenge(page, "game-info"):
             return None
         try:
@@ -1490,7 +1507,7 @@ def run_account(page, account):
         NEXT_RUN_MINUTES.append(-1)
         return False, "❌ 续期页面操作失败", dl_before, cst_before, remaining_before
 
-    time.sleep(3)
+    time.sleep(1.5)
     after = read_info(page)
     if not after:
         NEXT_RUN_MINUTES.append(-1)
@@ -1509,7 +1526,7 @@ def run_account(page, account):
         # （防"已续上但显示滞后"误判）。判定以重读结果为准。
         log(f"⚠️ {account['name']} 续期后期限未变化，重试一次...")
         submit_renewal(page, account["name"])
-        time.sleep(3)
+        time.sleep(1.5)
         after_retry = read_info(page)
         if after_retry:
             h_after, m_after, dl_after, expired_after = after_retry
@@ -1528,7 +1545,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261219h"  # 2026-12-19: 修复浏览器探针 json 导入
+SCRIPT_VERSION = "20261224a"  # 2026-12-24: speed-up (eager load_mode + shorter polling sleeps)
 
 
 def main():
