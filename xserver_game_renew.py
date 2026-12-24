@@ -879,20 +879,8 @@ def browser_login(page, account):
         return False
     log(f"⏱ 首次加载登录页+等表单: {time.time()-_t_start:.1f}s")
 
-    # 打开页面后先刷新一次：首访已把 CF cookie/会话种进 Chrome profile，
-    # 二次加载以回访者身份进入、更容易过 Turnstile（2026-11-04 定）
-    log("🔄 刷新登录页...")
-    _t_refresh = time.time()
-    try:
-        safe_get(page, LOGIN_PAGE, timeout=60)
-        wait_page(page, 1)
-    except Exception as e:
-        log(f"⚠️ 预刷新失败: {e}")
-    if not wait_login_ready(page):
-        save_debug(page, account["name"], "login_page_not_ready")
-        log("❌ 登录页长时间未渲染出表单")
-        return False
-    log(f"⏱ 刷新登录页+等表单: {time.time()-_t_refresh:.1f}s")
+    # 2026-12-24: 用户决定去掉"打开页面后先刷新一次"(原为 2026-11-04 为提高 Turnstile 通过率加的)，
+    # 省一次 12~16s 的整页重载；若首访 Turnstile 变差再考虑加回。
 
     # xmgame 需要手动点 Turnstile（已处理，无需再 wait_for_challenge）。
     # 每轮最多 3 次；3 次不过多半是坏抽签会话，兜底刷新一次换会话再试一轮。
@@ -1672,7 +1660,7 @@ def run_account(page, account):
     log(f"⏳ 续期后剩余: {remaining_after}")
     return False, "❌ 续期后期限未变化（已重试）", dl_after or dl_before, cst_after, remaining_after
 
-SCRIPT_VERSION = "20261224g"  # 2026-12-24: jumpvps back to normal load (eager form not ready); skip 5s submit look-up when already on panel
+SCRIPT_VERSION = "20261224h"  # 2026-12-24: drop login-page pre-refresh reload; jumpvps back to normal; skip submit wait if already on panel
 
 
 def main():
