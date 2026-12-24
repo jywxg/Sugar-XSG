@@ -273,7 +273,7 @@ def build_options(profile=None, use_proxy=True):
     # 2026-12-24 speed-up: use eager load mode -> page.get() returns at DOMContentLoaded,
     # not waiting for all slow images/fonts; downstream code polls DOM anyway.
     try:
-        _lm = os.getenv("CHROME_LOAD_MODE", "eager")
+        _lm = os.getenv("CHROME_LOAD_MODE", "normal")
         co.set_load_mode(_lm)
         log(f"Chrome load_mode: {_lm}")
     except Exception as e:
