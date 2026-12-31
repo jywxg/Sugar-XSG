@@ -201,7 +201,10 @@ def _dump_extend_debug(page_html):
 
 
 def get_proxy():
-    proxy = os.getenv("BROWSER_PROXY") or os.getenv("PROXY_HTTP_SERVER") or ""
+    # 2026-12-31: setup_proxy.ps1（Windows 版）写的是 PROXY_SERVER=socks5://127.0.0.1:1080；
+    # setup_proxy.sh 还会写 PROXY_HTTP_SERVER=http://127.0.0.1:1081。两个都认，优先 http inbound。
+    proxy = (os.getenv("BROWSER_PROXY") or os.getenv("PROXY_HTTP_SERVER")
+             or os.getenv("PROXY_SERVER") or "")
     return proxy.strip()
 
 

@@ -16,6 +16,9 @@ $NODE_LINK = $env:NODE_LINK
 if ([string]::IsNullOrWhiteSpace($NODE_LINK)) {
     Write-Host "[INFO] NODE_LINK 为空, 不使用代理"
     Write-EnvLine "IS_PROXY=false"
+    Write-EnvLine "USE_PROXY=false"
+    Write-EnvLine "PROXY_SERVER="
+    Write-EnvLine "PROXY_HTTP_SERVER="
     exit 0
 }
 
@@ -378,7 +381,9 @@ for ($i = 1; $i -le 3; $i++) {
     if ($LASTEXITCODE -eq 0 -and $out) {
         Write-Host "[INFO] 代理可用, 出口 IP: $out"
         Write-EnvLine "IS_PROXY=true"
+        Write-EnvLine "USE_PROXY=true"
         Write-EnvLine "PROXY_SERVER=socks5://127.0.0.1:1080"
+        Write-EnvLine "PROXY_HTTP_SERVER=http://127.0.0.1:1081"
         exit 0
     }
     Write-Host "[WARN] 代理检测失败 ($i/3)..."

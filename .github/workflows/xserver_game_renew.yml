@@ -24,13 +24,16 @@ concurrency:
 
 jobs:
   renew:
-    runs-on: ubuntu-latest
+    # 2026-12-31: 改用 windows-latest —— 代理初始化用 setup_proxy.ps1（Windows 版 sing-box，同 Auto-Renew-Bothosting）
+    runs-on: windows-latest
     timeout-minutes: 30
 
     env:
       TZ: Asia/Shanghai
-      BROWSER_PATH: /usr/bin/google-chrome
+      BROWSER_PATH: 'C:\Program Files\Google\Chrome\Application\chrome.exe'
       TURNSTILE_WAIT_SECONDS: "45"
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
 
       XSERVER_GAME_ACCOUNT: ${{ secrets.XSERVER_GAME_ACCOUNT }}
       TG_BOT: ${{ secrets.TG_BOT }}
@@ -47,7 +50,7 @@ jobs:
       - name: Cache pip packages
         uses: actions/cache@v6
         with:
-          path: ~/.cache/pip
+          path: ~\AppData\Local\pip\cache
           key: ${{ runner.os }}-pip-3.11-${{ hashFiles('requirements.txt') }}
           restore-keys: |
             ${{ runner.os }}-pip-3.11-
@@ -57,46 +60,45 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Chrome / Xvfb / fonts
+      - name: Check Chrome
+        shell: pwsh
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            xvfb \
-            fonts-ipafont-gothic \
-            xdotool \
-            libnss3 \
-            libgbm1 \
-            libasound2t64 \
-            libxss1 \
-            libgtk-3-0
-          if ! command -v google-chrome >/dev/null 2>&1; then
-            wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-            sudo apt-get install -y ./google-chrome-stable_current_amd64.deb
-          fi
-          google-chrome --version
+          $chrome = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
+          if (Test-Path $chrome) {
+            Write-Host "Chrome: $((Get-Item $chrome).VersionInfo.ProductVersion) @ $chrome"
+          } else {
+            Write-Host "Chrome 不在默认路径: $chrome"
+          }
 
       - name: Install Python dependencies
+        shell: pwsh
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Start proxy
-        if: ${{ env.NODE_LINK != '' }}
-        shell: bash
+      - name: Start proxy (setup_proxy.ps1)
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          chmod +x setup_proxy.sh
-          # 如果你使用当前仓库原版 setup_proxy.sh，
-          # 它会把代理变量写入 GITHUB_ENV。
-          ./setup_proxy.sh
+          pwsh -NoProfile -ExecutionPolicy Bypass -File ./setup_proxy.ps1
 
       - name: Run XServer browser renewal
-        shell: bash
-        run: xvfb-run -a -s "-screen 0 1920x1080x24" python xserver_game_renew.py
+        shell: pwsh
+        run: |
+          python xserver_game_renew.py
+
+      - name: Cleanup processes and temp files
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process sing-box,chrome -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Remove-Item -Force -ErrorAction SilentlyContinue sing-box.exe, sing-box-config.json, sing-box.log, sing-box.err, *.zip
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue sing-box-*-windows-amd64, chrome-profile
 
       - name: Update run record
         if: always()
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -125,12 +127,12 @@ jobs:
 
       - name: Clean history runs
         if: always()
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           REPO="${{ github.repository }}"
           echo "🧹 清理历史运行记录（保留最近 3 条）"
-          # gh --paginate 自动翻页，全仓库所有 run 全部拉出（接口按时间倒序，最新在前）
           runs=$(gh api "repos/$REPO/actions/runs?per_page=100" --paginate -q '.workflow_runs[].id' 2>/dev/null || true)
           deleted=0
           kept=0
