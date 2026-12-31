@@ -5,6 +5,7 @@ import datetime
 import json
 from html.parser import HTMLParser
 import os
+import random
 import re
 import sys
 import time
@@ -414,79 +415,6 @@ def _cloudflare_clear(page):
     return True
 
 
-def _find_turnstile_rect(page):
-    """找到 Turnstile 可点击区域，返回视口坐标 [x, y, w, h]；找不到返回 None。
-
-    优先 iframe（checkbox 实际所在），其次 .cf-turnstile 容器，最后带 data-sitekey 的元素。
-    """
-    js = """
-    var el = document.querySelector('.cf-turnstile iframe[src*="challenges.cloudflare.com"]');
-    if (!el || el.getClientRects().length === 0) el = document.querySelector('.cf-turnstile iframe');
-    if (!el || el.getClientRects().length === 0) el = document.querySelector('iframe[src*="challenges.cloudflare.com"]');
-    if (!el || el.getClientRects().length === 0) el = document.querySelector('.cf-turnstile');
-    if (!el || el.getClientRects().length === 0) el = document.querySelector('.turnstile-wrapper');
-    if (!el || el.getClientRects().length === 0) el = document.querySelector('[data-sitekey]');
-    if (!el) return null;
-    var r = el.getBoundingClientRect();
-    if (!r || r.width === 0 || r.height === 0) return null;
-    return [r.left, r.top, r.width, r.height];
-    """
-    try:
-        rect = page.run_js(js)
-        if rect and len(rect) == 4:
-            return [float(v) for v in rect]
-    except Exception:
-        pass
-    # 2026-12-24: JS 找不到时用 CDP DOM.getDocument(pierce=True) 穿透 closed shadow root 再找
-    return _find_turnstile_rect_cdp(page)
-
-
-def _find_turnstile_rect_cdp(page):
-    """CDP 穿透 shadow root 查找 challenges.cloudflare.com iframe，返回视口坐标 [x,y,w,h]。"""
-    try:
-        doc = page.run_cdp('DOM.getDocument', depth=-1, pierce=True)
-    except Exception:
-        return None
-    boxes = []
-
-    def walk(n):
-        try:
-            if n.get('nodeName') == 'IFRAME':
-                attrs = n.get('attributes') or []
-                src = ''
-                for i in range(0, len(attrs) - 1, 2):
-                    if attrs[i] == 'src':
-                        src = attrs[i + 1]
-                if 'challenges.cloudflare.com' in src:
-                    try:
-                        m = page.run_cdp('DOM.getBoxModel', nodeId=n.get('nodeId'))['model']['border']
-                        w = m[2] - m[0]
-                        h = m[5] - m[1]
-                        if w > 50 and h > 20:
-                            boxes.append([m[0], m[1], w, h])
-                    except Exception:
-                        pass
-            for c in (n.get('children') or []):
-                walk(c)
-            for c in (n.get('shadowRoots') or []):
-                walk(c)
-        except Exception:
-            pass
-
-    walk((doc or {}).get('root', {}))
-    if not boxes:
-        return None
-    boxes.sort(key=lambda b: b[2] * b[3])
-    b = boxes[0]
-    try:
-        sc = page.run_js("return [window.scrollX || 0, window.scrollY || 0];")
-        b[0] -= sc[0]
-        b[1] -= sc[1]
-    except Exception:
-        pass
-    return [float(v) for v in b]
-
-
 def _get_turnstile_token(page):
     """读取 cf-turnstile-response 隐藏域 token（存在且足够长才算通过）"""
     try:
@@ -499,8 +427,102 @@ def _get_turnstile_token(page):
         return ""
 
 
+def _turnstile_coords(page):
+    """返回 Turnstile 可点击点（视口坐标）(cx, cy)；找不到返回 None。
+    等价于 Auto-Renew-Bothosting 的 TS_COORDS_JS：
+      1) 找控件：iframe[src*=challenges.cloudflare.com]、.cf-turnstile、[id*=cf-chl]（宽>50 高>20），递归 shadowRoot；
+      2) 找不到就从 input[name=cf-turnstile-response] 往上找 6 层，挑一个 100<宽<600、30<高<140 的容器；
+      3) 点击点 = 控件左上角往右 30px、垂直居中（bothosting: cx = hr.x + 30, cy = hr.y + hr.height / 2）。"""
+    js = """
+    function findWidget(root) {
+        var els = root.querySelectorAll(
+            'iframe[src*="challenges.cloudflare.com"], .cf-turnstile, [id*="cf-chl"]');
+        for (var i = 0; i < els.length; i++) {
+            var r = els[i].getBoundingClientRect();
+            if (r.width > 50 && r.height > 20) return els[i];
+        }
+        var all = root.querySelectorAll('*');
+        for (var j = 0; j < all.length; j++) {
+            if (all[j].shadowRoot) {
+                var f = findWidget(all[j].shadowRoot);
+                if (f) return f;
+            }
+        }
+        return null;
+    }
+    function boxFromTokenInput() {
+        var el = document.querySelector('input[name="cf-turnstile-response"]');
+        var cur = el ? el.parentElement : null;
+        for (var k = 0; k < 6 && cur; k++) {
+            var r = cur.getBoundingClientRect();
+            if (r.width > 100 && r.width < 600 && r.height > 30 && r.height < 140) return cur;
+            cur = cur.parentElement;
+        }
+        return null;
+    }
+    var hit = findWidget(document) || boxFromTokenInput();
+    if (!hit) return null;
+    var hr = hit.getBoundingClientRect();
+    return [Math.round(hr.x + 30), Math.round(hr.y + hr.height / 2)];
+    """
+    try:
+        r = page.run_js(js)
+    except Exception:
+        return None
+    try:
+        if r and len(r) == 2:
+            return int(r[0]), int(r[1])
+    except Exception:
+        pass
+    return None
+
+
+def _activate_chrome_window():
+    """bothosting 的 _activate_window：点之前先用 xdotool 把 Chrome 窗口激活到前台。"""
+    import subprocess, shutil
+    if not shutil.which("xdotool"):
+        return
+    for cls in ["chrome", "chromium", "Chromium", "Chrome", "google-chrome"]:
+        try:
+            r = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", cls], capture_output=True, text=True, timeout=3)
+            wids = [w for w in r.stdout.strip().split("\n") if w.strip()]
+            if wids:
+                subprocess.run(["xdotool", "windowactivate", "--sync", wids[0]], timeout=3, stderr=subprocess.DEVNULL)
+                time.sleep(0.2)
+                return
+        except Exception:
+            pass
+    try:
+        subprocess.run(["xdotool", "getactivewindow", "windowactivate"], timeout=3, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def _click_turnstile_via_xdotool(page, cx, cy):
+    """bothosting 的 _xdotool_click：OS 级真实鼠标点击 (xdotool)。
+    视口坐标换算成屏幕坐标：+ window.screenX/screenY，再加浏览器标题栏高度 (outerHeight - innerHeight)。"""
+    import subprocess, shutil
+    if not shutil.which("xdotool"):
+        return False
+    try:
+        wi = page.run_js("return [window.screenX || 0, window.screenY || 0, window.outerHeight || 0, window.innerHeight || 0];")
+        sx, sy, oh, ih = [int(v or 0) for v in wi]
+        bar = max(0, oh - ih)
+        ax = int(cx) + sx
+        ay = int(cy) + sy + bar
+        _activate_chrome_window()
+        subprocess.run(["xdotool", "mousemove", "--sync", str(ax), str(ay)], timeout=3, stderr=subprocess.DEVNULL)
+        time.sleep(0.15)
+        r = subprocess.run(["xdotool", "click", "1"], timeout=3, stderr=subprocess.DEVNULL)
+        log(f"🖱️ xdotool OS级点击 Turnstile ({ax},{ay}) rc={r.returncode}")
+        return r.returncode == 0
+    except Exception as e:
+        log(f"⚠️ xdotool 点击失败: {e}")
+        return False
+
+
 def _click_turnstile_via_cdp(page, cx, cy):
-    """CDP Input.dispatchMouseEvent 原生可信鼠标点击。"""
+    """兜底（bothosting 里 sb.cdp.gui_click_x_y 的等价物）：CDP Input.dispatchMouseEvent 原生可信鼠标点击。"""
     try:
         page.run_cdp('Input.dispatchMouseEvent', type='mouseMoved', x=cx, y=cy)
         time.sleep(0.12)
@@ -515,49 +537,37 @@ def _click_turnstile_via_cdp(page, cx, cy):
         return False
 
 
-def _click_turnstile_via_xdotool(page, cx, cy):
-    """OS 级真实鼠标点击 (xdotool)，视口坐标换算成屏幕坐标（含窗口边框高度）。"""
-    import subprocess
-    import shutil
-    if not shutil.which("xdotool"):
+def click_turnstile(page):
+    """点一次 Turnstile（同 bothosting 的 click_turnstile）：
+    找坐标（最多等 10 秒）→ 优先 OS 级 xdotool 点击 → 失败兜底 CDP 鼠标事件 → 再兜底 DrissionPage actions。"""
+    coords = None
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        coords = _turnstile_coords(page)
+        if coords:
+            break
+        time.sleep(1)
+    if not coords:
+        log("⚠️ 未找到 Turnstile 可点坐标")
         return False
+    cx, cy = coords
+    log(f"🎯 点击 Turnstile ({cx},{cy})")
+    if _click_turnstile_via_xdotool(page, cx, cy):
+        time.sleep(3)
+        return True
+    log("⚠️ OS 级点击失败，兜底 CDP 鼠标事件")
+    if _click_turnstile_via_cdp(page, cx, cy):
+        return True
     try:
-        wi = page.run_js("return [window.screenX || 0, window.screenY || 0, window.outerHeight || 0, window.innerHeight || 0];")
-        sx, sy, oh, ih = [int(v or 0) for v in wi]
-        bar = max(0, oh - ih)
-        ax = int(cx) + sx
-        ay = int(cy) + sy + bar
-        subprocess.run(["xdotool", "mousemove", "--sync", str(ax), str(ay)], timeout=3, stderr=subprocess.DEVNULL)
-        time.sleep(0.15)
-        r = subprocess.run(["xdotool", "click", "1"], timeout=3, stderr=subprocess.DEVNULL)
-        log(f"🖱️ xdotool OS级点击 Turnstile ({ax},{ay}) rc={r.returncode}")
-        return r.returncode == 0
-    except Exception as e:
-        log(f"⚠️ xdotool 点击失败: {e}")
-        return False
-
-
-def _click_turnstile(page, rect, tier=0):
-    """点击 Turnstile checkbox：取 iframe/容器中心点，而非固定偏移。
-    多策略轮换 (2026-12-24 参考 eooce 新版): 0=DrissionPage actions, 1=CDP 原生鼠标事件, 2=xdotool OS 级点击。"""
-    x, y, w, h = rect
-    cx = x + min(max(24, w * 0.14), 56)  # Turnstile 复选框中心
-    cy = y + max(20, h / 2)
-    tier = int(tier) % 3
-    names = {0: "actions", 1: "CDP Input", 2: "xdotool OS"}
-    log(f"🎯 点击 Turnstile ({int(cx)},{int(cy)}) 方式={names[tier]}...")
-    # 只点一次：连续双击会被 Turnstile 当成异常交互，触发“セキュリティチェックに失敗しました”
-    ok = False
-    if tier == 1:
-        ok = _click_turnstile_via_cdp(page, cx, cy)
-    elif tier == 2:
-        ok = _click_turnstile_via_xdotool(page, cx, cy)
-    if not ok:
         page.actions.move_to((cx, cy)).click()
-    time.sleep(0.8)
+        return True
+    except Exception as e:
+        log(f"⚠️ actions 兜底点击失败: {e}")
+        return False
 
 
 _WEBGL_PROBE_DONE = False
+
 
 def _log_browser_probe(page):
     """每次运行记一次浏览器探针：webgl=none 是 Turnstile 600010 的已知原因。"""
@@ -592,13 +602,34 @@ def _log_browser_probe(page):
     except Exception as e:
         log(f"⚠️ 浏览器探针失败: {e}")
 
-def handle_turnstile(page):
-    """Turnstile 坐标点击（xmgame 需要）。
 
-    流程：已有 token → 直接通过；否则定位可点击区域 → 轮询等待 widget
-    真正就绪（Turnstile JS API + iframe）→ 点击 → 轮询等待 token 出现 /
-    挑战消失（不再固定等待 3 秒）。
-    """
+def solve_turnstile(page, timeout=90, tag="Turnstile", first_wait=8):
+    """同 bothosting 的 solve_turnstile：已有 token 直接过；否则先等 first_wait 秒，
+    之后每 10~13 秒（10 + random(0,3)）点一次 Turnstile，每 2 秒查一次 token，直到 timeout 秒。"""
+    if _get_turnstile_token(page):
+        return True
+    deadline = time.time() + timeout
+    next_click = time.time() + first_wait
+    clicks = 0
+    while time.time() < deadline:
+        if _get_turnstile_token(page):
+            log(f"✅ {tag}已通过(已获取 token)")
+            return True
+        if time.time() >= next_click:
+            clicks += 1
+            log(f"🖱️ 第 {clicks} 次点击 Turnstile 验证框...")
+            click_turnstile(page)
+            next_click = time.time() + 10 + random.uniform(0, 3)
+        time.sleep(2)
+    ok = bool(_get_turnstile_token(page))
+    log(f"{'✅' if ok else '❌'} {tag}{'已通过' if ok else '未通过'}")
+    return ok
+
+
+def handle_turnstile(page):
+    """登录页 Turnstile（xmgame 需要）—— 参照 bothosting 的 handle_turnstile：
+    已有 token → 通过；页面没有 Turnstile 控件 → 不需要点（返回 True）；
+    有控件 → solve_turnstile(timeout=90, first_wait=8) 反复点直到拿到 token。"""
     log("🤖 检查 Turnstile...")
     _log_browser_probe(page)
     if _get_turnstile_token(page):
@@ -620,126 +651,45 @@ def handle_turnstile(page):
         log("ℹ️ 当前页面未发现 Turnstile 控件，继续正常流程")
         return True
 
-    miss_streak = 0  # 连续找不到容器的次数；连续 2 次直接走失败路径（省最坏 45s/账号）
-    for attempt in range(3):
-        if attempt > 0 and _get_turnstile_token(page):
-            # 上一轮点击可能已生效只是 token 来得慢：先确认，避免对已验证的 widget 重复点击
-            log("✅ Turnstile 验证通过")
-            return True
-        rect = None
-        for _ in range(15):
-            rect = _find_turnstile_rect(page)
-            if rect:
-                break
-            time.sleep(1)
-        if not rect:
-            miss_streak += 1
-            log(f"⚠️ 第 {attempt+1} 次没找到 Turnstile 容器")
-            if miss_streak >= 2:
-                log("⚠️ 连续 2 次找不到 Turnstile 容器，提前放弃")
-                break
-            continue
-        miss_streak = 0
+    log("🛡️ 处理 Turnstile 验证...")
+    timeout = int(os.environ.get("TURNSTILE_TIMEOUT_SECONDS", "90"))
+    ok = solve_turnstile(page, timeout=timeout, tag="Turnstile", first_wait=8)
+    if not ok:
+        try:
+            debug_dir = os.getenv("DEBUG_DIR", "./debug")
+            os.makedirs(debug_dir, exist_ok=True)
+            page.get_screenshot(path=os.path.join(debug_dir, "turnstile_fail.png"))
+            log("📸 已保存 turnstile_fail.png")
+        except Exception as e:
+            log(f"⚠️ 截图失败: {e}")
+    return ok
 
-        # 容器出现在 DOM 里 ≠ widget 可交互：iframe 的 JS 可能还在初始化，
-        # 此时点击会被吞掉（表现为"第一次必失败、第二次必成功"）。
-        # 就绪检测必须与点击同语义：直接复用 _find_turnstile_rect（完整 fallback
-        # 链 + 尺寸检查），能拿到可点 rect 才算就绪；最多等 10 秒。
-        # （教训：之前只查 iframe 的探针与点击走的不是同一条链，在此站点永远
-        # false，白等 10 秒。）
-        widget_ready = False
-        for _ in range(20):
-            try:
-                widget_ready = bool(_find_turnstile_rect(page))
-            except Exception:
-                widget_ready = False
-            if widget_ready:
-                break
-            time.sleep(0.5)
-        if widget_ready:
-            time.sleep(2)  # 就绪后再稳 2 秒
-        else:
-            log("⚠️ Turnstile widget 10 秒未就绪，仍尝试点击")
-        rect_fresh = _find_turnstile_rect(page)
-        if rect_fresh:
-            rect = rect_fresh
-
-        _click_turnstile(page, rect, tier=attempt)
-
-        # 轮询：默认最多 30 秒（TURNSTILE_TOKEN_POLL_SECONDS 可调），每 1 秒查一次 token；
-        # token 出现即成功；challenges iframe 消失（挑战结束）时多等 2 秒确认 token。
-        # （2026-10-11 教训：曾尝试首轮短轮询 10 秒"快速失败"，但若第一次点击启动
-        # 的是个慢挑战，10 秒掐断重点击可能打断它，导致连挂；已回滚为统一 30 秒。
-        # 不对称风险：短轮询最多省 20 秒，打断的代价是 5 连挂。）
-        # 前两次若 10 秒没出 token，快速补点一次；最后一次沿用较长轮询
-        poll_seconds = int(os.getenv("TURNSTILE_TOKEN_POLL_SECONDS", "30")) if attempt >= 2 else 10
-        token = ""
-        for _ in range(poll_seconds):
-            token = _get_turnstile_token(page)
-            if token:
-                break
-            # 挑战 iframe 消失且 Turnstile 容器消失 → 挑战大概率已结束
-            if not has_cloudflare_iframe(page):
-                has_ct = False
-                try:
-                    has_ct = bool(page.run_js("return !!document.querySelector('.cf-turnstile');"))
-                except Exception:
-                    pass
-                if not has_ct:
-                    time.sleep(2)
-                    token = _get_turnstile_token(page)
-                    if token:
-                        break
-            time.sleep(1)
-        if token:
-            # 刚拿到 token 时可能被 CF 重置，再确认一次稳定
-            time.sleep(1)
-            if _get_turnstile_token(page):
-                log("✅ Turnstile 验证通过")
-                return True
-
-        log(f"⏳ 第 {attempt+1} 次轮询未通过，重试...")
-
-    log("❌ Turnstile 3 次均未通过")
-    try:
-        debug_dir = os.getenv("DEBUG_DIR", "./debug")
-        os.makedirs(debug_dir, exist_ok=True)
-        page.get_screenshot(path=os.path.join(debug_dir, "turnstile_fail.png"))
-        log("📸 已保存 turnstile_fail.png")
-    except Exception as e:
-        log(f"⚠️ 截图失败: {e}")
-    return False
 
 def wait_for_challenge(page, account_name):
-    """等待 Cloudflare 挑战自动完成 / 人工处理。
-
-    改进点：
-    1) 不只查顶层文本，还查 challenges.cloudflare.com iframe；
-    2) 轮询间隔 2s，按 TURNSTILE_WAIT_SECONDS 控制总时长；
-    3) 挑战期间若出现 Turnstile 容器，自动点击（处理"先 JS 挑战、后 Turnstile"的两段式流程）。
-    """
+    """Cloudflare 拦截页（Just a moment / checking your browser）等待：
+    自动等 JS 挑战通过；期间出现 Turnstile 框就按 bothosting 的节奏点（第一次马上点，之后 10~13 秒一次，最多 3 次），
+    每 2 秒查一次 token / 挑战是否消失。"""
     if not (looks_like_cloudflare(page) or has_cloudflare_iframe(page)):
         return True
 
     log("🛡️ 检测到 Cloudflare/Turnstile 页面。")
-    log("ℹ️ 本程序不会破解或绕过验证码。")
     log("ℹ️ 如果挑战能由正常浏览器自动完成，将继续等待。")
-
-    timeout = int(os.getenv("TURNSTILE_WAIT_SECONDS", "45"))
+    timeout = int(os.environ.get("TURNSTILE_WAIT_SECONDS", "45"))
     end = time.time() + timeout
     clicks = 0            # 已点击次数（最多 3 次）
     last_click_at = 0.0   # 上次点击时间戳
     while time.time() < end:
-        time.sleep(1)
-        # 出现 Turnstile checkbox 且（尚未点击 / 点击后 10s token 仍未出现）→ 自动点击
-        # 处理"点歪了 / token 被 CF 重置"的情况
-        rect = _find_turnstile_rect(page)
+        time.sleep(2)
+        coords = _turnstile_coords(page)
         token_ok = bool(_get_turnstile_token(page))
-        need_click = rect and (clicks == 0 or (not token_ok and time.time() - last_click_at >= 10))
+        need_click = coords and (clicks == 0 or (not token_ok and time.time() - last_click_at >= 10))
         if need_click and clicks < 3:
-            _click_turnstile(page, rect, tier=clicks)
             clicks += 1
             last_click_at = time.time()
+            log(f"🖱️ 第 {clicks} 次点击 Turnstile 验证框...")
+            cx, cy = coords
+            if not _click_turnstile_via_xdotool(page, cx, cy):
+                _click_turnstile_via_cdp(page, cx, cy)
             continue
         if _cloudflare_clear(page):
             log("✅ Cloudflare 页面已通过/消失")
@@ -748,6 +698,7 @@ def wait_for_challenge(page, account_name):
     save_debug(page, account_name, "cloudflare_challenge_timeout")
     log(f"❌ Cloudflare 挑战在 {timeout}s 内未完成")
     return False
+
 
 def find_input(page, name):
     try:
