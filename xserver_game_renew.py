@@ -561,18 +561,21 @@ def click_turnstile(page):
         return False
     cx, cy = coords
     log(f"🎯 点击 Turnstile ({cx},{cy})")
+    # 2026-12-31: 实测 xserver 上 10:56 那次成功是 DrissionPage actions 点过的（tier0）；
+    # 之后用 xdotool OS 级点击虽然点到了复选框，但 Turnstile 直接判「検証に失敗しました」。
+    # 所以这里还是 actions 优先，xdotool / CDP 只做兜底。
+    try:
+        page.actions.move_to((cx, cy)).click()
+        time.sleep(3)
+        return True
+    except Exception as e:
+        log(f"⚠️ actions 点击失败: {e}")
+    log("⚠️ actions 点击失败，兜底 xdotool OS 级点击")
     if _click_turnstile_via_xdotool(page, cx, cy):
         time.sleep(3)
         return True
     log("⚠️ OS 级点击失败，兜底 CDP 鼠标事件")
-    if _click_turnstile_via_cdp(page, cx, cy):
-        return True
-    try:
-        page.actions.move_to((cx, cy)).click()
-        return True
-    except Exception as e:
-        log(f"⚠️ actions 兜底点击失败: {e}")
-        return False
+    return _click_turnstile_via_cdp(page, cx, cy)
 
 
 _WEBGL_PROBE_DONE = False
@@ -697,8 +700,11 @@ def wait_for_challenge(page, account_name):
             last_click_at = time.time()
             log(f"🖱️ 第 {clicks} 次点击 Turnstile 验证框...")
             cx, cy = coords
-            if not _click_turnstile_via_xdotool(page, cx, cy):
-                _click_turnstile_via_cdp(page, cx, cy)
+            try:
+                page.actions.move_to((cx, cy)).click()
+            except Exception:
+                if not _click_turnstile_via_xdotool(page, cx, cy):
+                    _click_turnstile_via_cdp(page, cx, cy)
             continue
         if _cloudflare_clear(page):
             log("✅ Cloudflare 页面已通过/消失")
