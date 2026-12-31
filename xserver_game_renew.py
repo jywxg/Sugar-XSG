@@ -432,7 +432,8 @@ def _turnstile_coords(page):
     等价于 Auto-Renew-Bothosting 的 TS_COORDS_JS：
       1) 找控件：iframe[src*=challenges.cloudflare.com]、.cf-turnstile、[id*=cf-chl]（宽>50 高>20），递归 shadowRoot；
       2) 找不到就从 input[name=cf-turnstile-response] 往上找 6 层，挑一个 100<宽<600、30<高<140 的容器；
-      3) 点击点 = 控件左上角往右 30px、垂直居中（bothosting: cx = hr.x + 30, cy = hr.y + hr.height / 2）。"""
+      3) 点击点 = xserver 调好的复选框中心：x + min(max(24, w*0.14), 56), y + max(20, h/2)
+         （bothosting 的 hr.x+30 在 xserver 上落在复选框外，点了没反应，故坐标沿用 Sugar-XSG 原公式）。"""
     js = """
     function findWidget(root) {
         var els = root.querySelectorAll(
@@ -463,15 +464,22 @@ def _turnstile_coords(page):
     var hit = findWidget(document) || boxFromTokenInput();
     if (!hit) return null;
     var hr = hit.getBoundingClientRect();
-    return [Math.round(hr.x + 30), Math.round(hr.y + hr.height / 2)];
+    return [Math.round(hr.x), Math.round(hr.y), Math.round(hr.width), Math.round(hr.height)];
     """
     try:
         r = page.run_js(js)
     except Exception:
         return None
     try:
-        if r and len(r) == 2:
-            return int(r[0]), int(r[1])
+        if r and len(r) == 4:
+            x, y, w, h = [float(v) for v in r]
+            # 2026-12-31: bothosting 的 cx=hr.x+30 在 xserver 上点偏了（xserver 的 iframe 左边缘到复选框中心约 45px，
+            # 808 落在复选框左边框外 → 点了没反应）。这里沿用原来对 xserver 调好的公式：
+            #   cx = x + min(max(24, w*0.14), 56)   cy = y + max(20, h/2)
+            cx = x + min(max(24, w * 0.14), 56)
+            cy = y + max(20, h / 2)
+            log(f"📐 Turnstile 控件 x={x:.0f} y={y:.0f} w={w:.0f} h={h:.0f} -> 点击点 ({int(cx)},{int(cy)})")
+            return int(cx), int(cy)
     except Exception:
         pass
     return None
@@ -511,7 +519,8 @@ def _click_turnstile_via_xdotool(page, cx, cy):
         ax = int(cx) + sx
         ay = int(cy) + sy + bar
         _activate_chrome_window()
-        subprocess.run(["xdotool", "mousemove", "--sync", str(ax), str(ay)], timeout=3, stderr=subprocess.DEVNULL)
+        # 不用 --sync：鼠标已在目标点时 xdotool mousemove --sync 会一直等（3 秒超时 → 误判点击失败）
+        subprocess.run(["xdotool", "mousemove", str(ax), str(ay)], timeout=3, stderr=subprocess.DEVNULL)
         time.sleep(0.15)
         r = subprocess.run(["xdotool", "click", "1"], timeout=3, stderr=subprocess.DEVNULL)
         log(f"🖱️ xdotool OS级点击 Turnstile ({ax},{ay}) rc={r.returncode}")
