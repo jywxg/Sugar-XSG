@@ -1643,7 +1643,7 @@ def main():
 
     # 每个账号使用独立、临时的 Chrome profile，避免多个账号共用 Cookie/登录态。
     import tempfile
-    with tempfile.TemporaryDirectory(prefix="xserver-renew-") as temp_root:
+    with tempfile.TemporaryDirectory(prefix="xserver-renew-", ignore_cleanup_errors=True) as temp_root:
         global _PROXY_DEAD
         for index, account in enumerate(ACCOUNTS):
             page = None
